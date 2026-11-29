@@ -22,31 +22,34 @@ import (
 // Go's 1 GB goroutine stack in one of the recursive walks over values, which
 // the runtime reports as an uncatchable `fatal error: stack overflow`.
 //
-// The bound is kept in three ways:
+// Two bounds. maxDepth is the documented limit on the config: what a
+// document nests, what phase 1 builds as a key's value, and what resolution
+// returns. stackBound only protects the stack, for what the config never
+// returns: the values a key held before it was overridden (go resolves some
+// of them, Lightbend does not), and the recursion of phase 2, which resolves
+// discarded priors and values read through a path at the depth of their use.
+// stackBound is twenty times maxDepth, far below what exhausts the stack
+// (about 860,000 levels of the parser's recursion; resolution's frames are
+// of the same order), so neither bound can be mistaken for the other.
 //
 //   - Phase 1 counts the depth of the value it builds (resolver.depth),
 //     starting an include's child resolver at the include site, and rejects a
-//     value nested deeper than maxDepth. Self-reference priors and deep
-//     merges, which compose values without walking them, are checked when
-//     they are made (checkComposed), against maxDepth relative to the value.
-//   - Phase 2 counts the containers it is resolving, against stackBound. A
-//     substitution's target is resolved at the use site, so a fresh result is
-//     within the count; a cached result arrives without being walked, so its
-//     height is checked at the use site (spliceCached). These bound the
-//     recursion, not the result: a value read through a path (a prior
-//     navigated by a prefix self-reference) is resolved at the use site, so
-//     the count can exceed the depth of what is finally placed.
-//   - ResolveTree checks its input against stackBound (trees merged by
-//     WithFallback did not pass phase 1 as one tree; a tree from BuildTree
-//     is within it already) and its output against maxDepth exactly. Phase 2
-//     records in resolver.deepest the deepest any container it produced may
-//     sit — the count when it builds one, the use-site depth plus the height
-//     of a cached result, one below the use site for an env list; merges
-//     never go deeper than their operands — so the exact walk only runs for
-//     a result that may be too deep.
+//     value nested deeper than maxDepth. Self-reference priors, deep merges
+//     and included trees, which are composed without walking them, are
+//     checked when they are made (checkComposed), against stackBound.
+//   - Phase 2 counts the containers it is resolving, against stackBound; a
+//     cached result arrives without being walked, so its height is checked at
+//     the use site (spliceCached).
+//   - ResolveTree checks its input against stackBound (a tree merged by
+//     WithFallback did not pass phase 1 as one tree) and its output against
+//     maxDepth exactly. Phase 2 records in resolver.deepest the deepest any
+//     container it produced may sit — the count when it builds one, the
+//     use-site depth plus the height of a cached result, one below the use
+//     site for an env list; merges never go deeper than their operands — so
+//     the exact walk only runs for a result that may be too deep.
 const (
 	maxDepth   = parser.MaxNestingDepth
-	stackBound = 2 * maxDepth
+	stackBound = 20 * maxDepth
 )
 
 // errNestingTooDeep is the ResolveError for a value nested deeper than the
@@ -68,19 +71,40 @@ func errNestingTooDeep(path string, line, col int) *ResolveError {
 // memo keeps a walk linear in distinct containers.
 //
 // A memoized height is only right while the value does not change. Phase-2
-// results never do (keepObjects). In phase 1 arrays and concatenations never
-// change once built, but objects do — a key path assigns into an existing
-// object — so phase 1 keeps the heights of arrays and concatenations across
-// checks and recomputes objects on every check. An array kept this way holds
-// the height its objects had when it was first checked: the value a prior
-// captured at that point, which is what a prior means.
+// results never do (keepAll). In phase 1 arrays, concatenations and scalars
+// never change once built, but an object does when a key path assigns into
+// it — and a merge may share that object with a saved prior. setPath, the
+// only place that changes an object after it is built, bumps epoch; the
+// height of a value with an object anywhere below it is only reused within
+// the epoch it was computed in. (An object being built is not yet a value
+// anywhere, so no check can meet it.)
 type heights struct {
-	kept        map[Val]int
-	keepObjects bool
+	memo    map[Val]heightEntry
+	epoch   int
+	keepAll bool
 }
 
-func newHeights(keepObjects bool) *heights {
-	return &heights{kept: map[Val]int{}, keepObjects: keepObjects}
+type heightEntry struct {
+	n, epoch  int
+	permanent bool // no object below: valid in every epoch
+}
+
+func newHeights(keepAll bool) *heights {
+	return &heights{memo: map[Val]heightEntry{}, keepAll: keepAll}
+}
+
+// known returns the memoized height of x, and whether it is permanent.
+func (h *heights) known(x Val) (n int, permanent, ok bool) {
+	switch x.(type) {
+	case *ObjectVal, *ArrayVal, *concatPlaceholder:
+	default:
+		return 0, true, true // scalars and substitutions
+	}
+	e, ok := h.memo[x]
+	if !ok || (!e.permanent && !h.keepAll && e.epoch != h.epoch) {
+		return 0, false, false // unknown, or computed before an object changed
+	}
+	return e.n, e.permanent, true
 }
 
 // exceeds reports whether the height of v is greater than limit. The walk is
@@ -95,74 +119,53 @@ func (h *heights) exceeds(v Val, limit int) bool {
 // when the walk stops early because v is deeper than limit; a height it does
 // return can still exceed limit (a memoized part can be taller).
 func (h *heights) height(v Val, limit int) (n int, ok bool) {
-	var objects map[Val]int // this walk's objects, when they are not kept
-	known := func(x Val) (int, bool) {
-		switch x.(type) {
-		case *ObjectVal:
-			if !h.keepObjects {
-				n, ok := objects[x]
-				return n, ok
-			}
-		case *ArrayVal, *concatPlaceholder:
-		default:
-			return 0, true // scalars and substitutions
-		}
-		n, ok := h.kept[x]
-		return n, ok
-	}
-	record := func(x Val, n int) {
-		if _, isObj := x.(*ObjectVal); isObj && !h.keepObjects {
-			if objects == nil {
-				objects = map[Val]int{}
-			}
-			objects[x] = n
-			return
-		}
-		h.kept[x] = n
-	}
-	if n, ok := known(v); ok {
+	if n, _, ok := h.known(v); ok {
 		return n, true
 	}
 	type frame struct {
 		v       Val
 		kids    []Val
 		next    int
-		level   int // 1 for an object or array, 0 for a concatenation
-		depth   int // containers from v down to this frame, inclusive
-		tallest int // height of the tallest child seen so far
+		level   int  // 1 for an object or array, 0 for a concatenation
+		depth   int  // containers from v down to this frame, inclusive
+		tallest int  // height of the tallest child seen so far
+		object  bool // an object is at or below this frame
 	}
-	kids, level := children(v)
-	stack := []frame{{v: v, kids: kids, level: level, depth: level}}
+	newFrame := func(x Val, depth int) frame {
+		kids, level := children(x)
+		_, isObj := x.(*ObjectVal)
+		return frame{v: x, kids: kids, level: level, depth: depth + level, object: isObj}
+	}
+	stack := []frame{newFrame(v, 0)}
 	for len(stack) > 0 {
 		top := len(stack) - 1
 		f := &stack[top]
 		if f.next < len(f.kids) {
 			k := f.kids[f.next]
 			f.next++
-			if n, ok := known(k); ok {
+			if n, permanent, ok := h.known(k); ok {
 				f.tallest = max(f.tallest, n)
+				f.object = f.object || !permanent
 				continue
 			}
-			kk, kl := children(k)
-			d := f.depth + kl
-			if d > limit {
+			nf := newFrame(k, f.depth)
+			if nf.depth > limit {
 				return 0, false
 			}
-			stack = append(stack, frame{v: k, kids: kk, level: kl, depth: d})
+			stack = append(stack, nf)
 			continue
 		}
 		n := f.tallest + f.level
-		record(f.v, n)
+		h.memo[f.v] = heightEntry{n: n, epoch: h.epoch, permanent: !f.object}
+		object := f.object
 		stack = stack[:top]
 		if top > 0 {
-			stack[top-1].tallest = max(stack[top-1].tallest, n)
+			p := &stack[top-1]
+			p.tallest = max(p.tallest, n)
+			p.object = p.object || object
 		}
 	}
-	n, _ = known(v)
-	if _, isObj := v.(*ObjectVal); isObj && !h.keepObjects {
-		n = objects[v]
-	}
-	return n, true
+	return h.memo[v].n, true
 }
 
 // children returns the values one level below v and the level v adds.
@@ -202,18 +205,19 @@ func (r *resolver) ascend() { r.depth-- }
 type positioned interface{ Pos() (line, col int) }
 
 // checkComposed fails, located at at, when a value phase 1 composed without
-// walking it (a folded prior, a rehydrated value, a deep merge) is taller
-// than maxDepth. The bound is relative to the value, not to where it sits,
-// so everything phase 1 hands on stays within stackBound; values that reach
-// the result are held to maxDepth exactly by ResolveTree.
-func (r *resolver) checkComposed(v Val, path string, at positioned) error {
+// walking it (a folded prior, a rehydrated value, a deep merge, an included
+// tree) would sit deeper than stackBound as the value of a key in an object
+// at depth base. A key's value itself is held to maxDepth as it is built
+// (descend); what this bounds beyond that is only ever walked, never
+// returned.
+func (r *resolver) checkComposed(v Val, base int, path string, at positioned) error {
 	if v == nil {
 		return nil
 	}
 	if r.composed == nil {
 		r.composed = newHeights(false)
 	}
-	if r.composed.exceeds(v, maxDepth) {
+	if r.composed.exceeds(v, stackBound-base) {
 		line, col := at.Pos()
 		return errNestingTooDeep(path, line, col)
 	}
@@ -235,4 +239,12 @@ func (r *resolver) spliceCached(cached Val, key string, n *parser.SubstNode) (Va
 	}
 	r.deepest = max(r.deepest, r.depth+h)
 	return cached, nil
+}
+
+// objectChanged records that setPath is about to change an object that was
+// already built (see heights).
+func (r *resolver) objectChanged() {
+	if r.composed != nil {
+		r.composed.epoch++
+	}
 }

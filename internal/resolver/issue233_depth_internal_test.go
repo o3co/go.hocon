@@ -55,7 +55,7 @@ func TestIssue233_HeightsSharesWork(t *testing.T) {
 	if !h.exceeds(v, 199) {
 		t.Fatal("height 200 must exceed 199")
 	}
-	if len(h.kept) != 200 {
-		t.Fatalf("memo has %d entries, want 200 (one per distinct container)", len(h.kept))
+	if len(h.memo) != 200 {
+		t.Fatalf("memo has %d entries, want 200 (one per distinct container)", len(h.memo))
 	}
 }

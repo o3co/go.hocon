@@ -117,15 +117,16 @@ func ParseBytes(src []byte) (*ObjectNode, error) {
 
 // MaxNestingDepth is the deepest a value may sit in a document: the number
 // of objects and arrays on the path from the root object (depth 0) to it.
-// A key path counts one level per segment, as the objects it implies do:
-// in `a.b.c = 1` the objects a and b are at depths 1 and 2. Deeper input is
+// Each key-path segment before the last counts as a level, as the object it
+// implies does: in `a.b.c = 1` the objects a and b are at depths 1 and 2.
+// `key += value` counts the array the value goes into. Deeper input is
 // a parse error (go.hocon#233). Without the bound, about 860,000 nested
 // arrays exhausted Go's 1 GB goroutine stack, which the runtime reports as
 // `fatal error: stack overflow` and which no recover can catch. The value is
 // fixed and above what Lightbend 1.4.10 loads (about 3,300 nested objects and
 // 4,200 nested arrays), so every config it loads still loads, except a key
-// path of more than 5,000 segments, which Lightbend parses (up to about
-// 9,750) but cannot render.
+// path that implies more than 5,000 objects (5,002 segments or more), which
+// Lightbend parses (up to about 9,750 segments) but cannot render.
 const MaxNestingDepth = 5000
 
 type parser struct {
@@ -647,8 +648,12 @@ func (p *parser) parseField() (*FieldNode, error) {
 	default:
 		return nil, newError(p.current.Line, p.current.Col, "expected ':', '=' or '{' after key")
 	}
-	// Each key segment before the last implies an object one level deeper.
+	// Each key segment before the last implies an object one level deeper,
+	// and `+=` puts the value in an array (`key = ${?key} [value]`).
 	implied := max(len(key)-1, 0)
+	if append_ {
+		implied++
+	}
 	if err := p.enter(implied, line, col); err != nil {
 		return nil, err
 	}
