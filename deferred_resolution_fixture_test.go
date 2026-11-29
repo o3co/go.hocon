@@ -319,6 +319,22 @@ func fatalFailure(t scenarioT, kind failureKind, format string, args ...any) {
 	t.Fatalf(format, args...)
 }
 
+// checkGapEntry requires a gap to list at least one kind, each once, and never
+// "other": a runner failure is never a gap's expected failure.
+func checkGapEntry(gap knownGap) error {
+	listed := map[failureKind]bool{}
+	for _, k := range gap.kinds {
+		if k == failOther || listed[k] {
+			return fmt.Errorf("lists %q twice or lists \"other\"", k)
+		}
+		listed[k] = true
+	}
+	if len(listed) == 0 {
+		return errors.New("lists no kind")
+	}
+	return nil
+}
+
 // runKnownGap runs a drKnownGaps scenario and requires it to fail with
 // exactly the gap's kinds.
 func runKnownGap(t *testing.T, id, yamlPath string, gap knownGap) {
@@ -353,17 +369,8 @@ func recordScenario(t *testing.T, id, yamlPath string, kinds []failureKind) *gap
 // gapVerdict judges a known gap's recorded run: the failure message when the
 // run is not exactly the gap's failure, otherwise the skip message.
 func gapVerdict(id string, gap knownGap, rec *gapRecorder) (failure, skip string) {
-	// A gap lists at least one kind, each once, and never "other": a runner
-	// failure is never a gap's expected failure.
-	listed := map[failureKind]bool{}
-	for _, k := range gap.kinds {
-		if k == failOther || listed[k] {
-			return fmt.Sprintf("scenario %s: drKnownGaps entry lists %q twice or lists \"other\": fix the entry", id, k), ""
-		}
-		listed[k] = true
-	}
-	if len(listed) == 0 {
-		return fmt.Sprintf("scenario %s: drKnownGaps entry lists no kind: fix the entry", id), ""
+	if err := checkGapEntry(gap); err != nil {
+		return fmt.Sprintf("scenario %s: drKnownGaps entry %v: fix the entry", id, err), ""
 	}
 	if len(rec.failures) > 0 {
 		return fmt.Sprintf("scenario %s (known gap, but failed for another reason):\n%s", id, strings.Join(rec.failures, "\n")), ""

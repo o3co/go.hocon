@@ -116,9 +116,19 @@ func TestDeferredResolutionGapStates(t *testing.T) {
 	}
 }
 
+// Every drKnownGaps entry is well formed, whether its fixture is on disk or
+// not.
+func TestDeferredResolutionGapEntries(t *testing.T) {
+	for id, gap := range drKnownGaps {
+		if err := checkGapEntry(gap); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+}
+
 // A key the runner does not know, next to keys it knows, fails the run
 // instead of being skipped (fixture-conventions, "Unknown keys"); so do an
-// integer expectation that is not an integer, and a second document.
+// integer expectation that is not an integer (or null), and a second document.
 func TestDeferredResolutionRejectsUnknownKeys(t *testing.T) {
 	const passing = `description: reads a = 1
 sources:
@@ -138,13 +148,14 @@ expect:
 		t.Fatalf("the unmutated scenario fails: %v", rec.failures)
 	}
 	for name, mutated := range map[string]string{
-		"getter key":         strings.Replace(passing, "expectInt: 1 }", "expectInt: 1, expectBool: true }", 1),
-		"expect key":         strings.Replace(passing, "isResolved: true", "isResolved: true\n  expectBogus: 1", 1),
-		"top key":            strings.Replace(passing, "description:", "bogus: 1\ndescription:", 1),
-		"step key":           strings.Replace(passing, "as: r0 }", "as: r0, bogus: 1 }", 1),
-		"float expectInt":    strings.Replace(passing, "expectInt: 1 }", "expectInt: 1.9 }", 1),
-		"string expectArray": strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: ["x"] }`, 1),
-		"second document":    passing + "---\nbogus: 1\n",
+		"getter key":               strings.Replace(passing, "expectInt: 1 }", "expectInt: 1, expectBool: true }", 1),
+		"expect key":               strings.Replace(passing, "isResolved: true", "isResolved: true\n  expectBogus: 1", 1),
+		"top key":                  strings.Replace(passing, "description:", "bogus: 1\ndescription:", 1),
+		"step key":                 strings.Replace(passing, "as: r0 }", "as: r0, bogus: 1 }", 1),
+		"float expectInt":          strings.Replace(passing, "expectInt: 1 }", "expectInt: 1.9 }", 1),
+		"string expectArray":       strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: ["x"] }`, 1),
+		"second document":          passing + "---\nbogus: 1\n",
+		"null expectArray element": strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: [1, null] }`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := recordScenario(t, "mut", writeScenario(t, dir, "mut.yaml", mutated), nil)

@@ -46,7 +46,7 @@ type Int int64
 
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (i *Int) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind != yaml.ScalarNode || node.Tag != "!!int" {
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
 		return fmt.Errorf("line %d: want an integer, got %s %q", node.Line, node.Tag, node.Value)
 	}
 	var v int64
@@ -54,6 +54,25 @@ func (i *Int) UnmarshalYAML(node *yaml.Node) error {
 		return err
 	}
 	*i = Int(v)
+	return nil
+}
+
+// IntList is a list of Int. yaml.v3 drops a null element of a []Int without
+// calling Int's UnmarshalYAML; IntList decodes every element through Int.
+type IntList []Int
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (l *IntList) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.SequenceNode {
+		return fmt.Errorf("line %d: want a list of integers, got %s", node.Line, node.ShortTag())
+	}
+	out := make(IntList, len(node.Content))
+	for i, el := range node.Content {
+		if err := out[i].UnmarshalYAML(el); err != nil {
+			return err
+		}
+	}
+	*l = out
 	return nil
 }
 
@@ -109,6 +128,6 @@ type GetterAssert struct {
 	ExpectInt    *Int           `yaml:"expectInt,omitempty"`
 	ExpectDouble *float64       `yaml:"expectDouble,omitempty"`
 	ExpectObject map[string]any `yaml:"expectObject,omitempty"`
-	ExpectArray  []Int          `yaml:"expectArray,omitempty"`
+	ExpectArray  IntList        `yaml:"expectArray,omitempty"`
 	ExpectError  string         `yaml:"expectError,omitempty"` // e.g. "NotResolved"
 }
