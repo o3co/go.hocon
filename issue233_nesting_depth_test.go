@@ -335,20 +335,18 @@ func TestIssue233_SubstitutionChainsAreHeldToTheLimit(t *testing.T) {
 	t.Parallel()
 	inObject := func(ref string) string { return "{ v = " + ref + " }" }
 	inArray := func(ref string) string { return "[" + ref + "]" }
-	// c0 is nested 4,990 deep and each hop adds one level, so c_10 sits at
-	// exactly the limit. (Reverse chains re-resolve every hop, quadratic in
-	// the hops; a deep leaf keeps them short.)
-	const leafDepth, hops = 4990, maxNestingDepth - 4990
+	// c0 holds one container and each hop adds one, so c_4999 sits at
+	// exactly the limit. Lazy order resolves c_n first, through every hop;
+	// forward order reuses each cached c_(i-1).
+	const hops = maxNestingDepth - 1
 	for _, tc := range []struct {
 		name    string
 		leaf    string
 		wrap    func(string) string
 		atLimit int
 	}{
-		// The leaf is arrays (nested objects are slow to parse); the hops
-		// wrap it in objects.
-		{"objects", nestedArrays(leafDepth)[len("x = "):], inObject, hops},
-		{"arrays", nestedArrays(leafDepth)[len("x = "):], inArray, hops},
+		{"objects", "{ v = 1 }", inObject, hops},
+		{"arrays", "[1]", inArray, hops},
 	} {
 		for _, lazy := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/lazy=%v", tc.name, lazy), func(t *testing.T) {
@@ -380,8 +378,8 @@ func TestIssue233_DeepSplicesFailBeforeTheStackDoes(t *testing.T) {
 		for _, lazy := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/lazy=%v", name, lazy), func(t *testing.T) {
 				cfg, err := hocon.ParseString(substChain(lines, "1", wrap, lazy))
-				if re := wantNestingResolveError(t, cfg, err); re.Path == "" {
-					t.Fatalf("want the error from the recursion guard (with a path), got %+v", re)
+				if re := wantNestingResolveError(t, cfg, err); !strings.Contains(re.Message, "values being resolved") {
+					t.Fatalf("want the error from the recursion guard, got %+v", re)
 				}
 			})
 		}
