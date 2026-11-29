@@ -20,10 +20,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/o3co/go.hocon"
 	"github.com/o3co/go.hocon/internal/yamlscenario"
@@ -71,13 +70,18 @@ const (
 	failJSON                             // the resolved tree differs from the expected one
 	failErrorExpected                    // the scenario expects an error and every step succeeded
 	failIsResolved                       // isResolved differs
-	failGetter                           // a getter's value differs, or its key is missing
+	failGetter                           // the string, object or list getter: its value differs, or its key is missing
 	failStepError                        // the scenario expects success and a step returned an error
 	failErrorCategory                    // the scenario's expected error has another category
+	failIntGetter                        // the integer getter (GetInt64E): another value, or another error
+	failDoubleGetter                     // the double getter (GetFloat64E): another value, or another error
+	failIntDecode                        // the typed decode into int64 (UnmarshalPath): another value, or another error
+	failDoubleDecode                     // the typed decode into float64 (UnmarshalPath): another value, or another error
 )
 
 func (k failureKind) String() string {
-	return [...]string{"other", "JSON", "error expected", "isResolved", "getter", "step error", "error category"}[k]
+	return [...]string{"other", "JSON", "error expected", "isResolved", "getter", "step error", "error category",
+		"int getter", "double getter", "int decode", "double decode"}[k]
 }
 
 // knownGap is a scenario go.hocon does not pass yet, and the failure kinds
@@ -88,11 +92,16 @@ type knownGap struct {
 }
 
 // drKnownGaps lists scenarios whose expected result go.hocon does not produce
-// yet. Each is a strict expected failure limited to the kinds it lists: the
-// scenario still runs, a failure of a listed kind is reported as a skip, any
-// other failure (a failure of another kind, a malformed scenario, a panic)
-// fails the test as usual, and a scenario that passes fails the test so the
-// entry is removed. An entry whose scenario is not on disk has no effect.
+// yet. Each is a strict expected failure of exactly the kinds it lists: the
+// scenario still runs, and it is reported as a skip when it fails with every
+// listed kind and no other. Any other failure (a failure of another kind, a
+// malformed scenario, a runner error, a panic) fails the test as usual, and so
+// does a listed kind that no longer fails, or a scenario that passes, so the
+// entry is corrected or removed.
+//
+// An entry whose scenario is not on disk yet (a fixture of an open xx.hocon PR)
+// is "not yet published": reported as a skip, neither a pass nor a fail. It
+// becomes an ordinary typed gap once `make testdata` fetches the fixture.
 var drKnownGaps = map[string]knownGap{
 	"dr31": {xx139KnownGap, []failureKind{failJSON}},
 	"dr32": {xx139KnownGap, []failureKind{failJSON}},
@@ -104,7 +113,7 @@ var drKnownGaps = map[string]knownGap{
 	"dr37": {keptStackKnownGap, []failureKind{failErrorExpected}},
 	"dr38": {keptStackKnownGap, []failureKind{failErrorExpected}},
 	"dr39": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr40": {keptStackKnownGap, []failureKind{failIsResolved, failGetter}},
+	"dr40": {keptStackKnownGap, []failureKind{failIsResolved, failIntGetter, failIntDecode}},
 	"dr41": {keptStackKnownGap, []failureKind{failErrorExpected}},
 	"dr42": {keptStackKnownGap, []failureKind{failErrorExpected}},
 	"dr43": {keptStackKnownGap, []failureKind{failErrorExpected}},
@@ -129,7 +138,30 @@ var drKnownGaps = map[string]knownGap{
 	"dr58": {xx167KnownGap, []failureKind{failErrorCategory}},
 	"dr60": {xx167KnownGap, []failureKind{failErrorCategory}},
 	"dr61": {xx167KnownGap, []failureKind{failStepError}},
+	// Number strings read through the typed number getters and the typed
+	// decode (xx.hocon#172). Where go differs from Lightbend's reading,
+	// go.hocon#243 ports it: the integer getter rejects the whole-valued "1.0"
+	// (dr62), the double getter and the decode into float64 accept underscores
+	// (dr70, dr71), and the decode into int64 accepts a trailing NEL, NBSP or
+	// LINE SEPARATOR (dr67-dr69). Whether every implementation must accept the
+	// padding of code points <= U+0020 (dr63-dr66) and truncate "1.5" with the
+	// integer getter (dr72) is still open in xx.hocon#171.
+	"dr62": {goWindowPortGap, []failureKind{failIntGetter}},
+	"dr63": {xx171Gap, []failureKind{failIntGetter, failDoubleGetter, failDoubleDecode}},
+	"dr64": {xx171Gap, []failureKind{failIntGetter, failDoubleGetter, failDoubleDecode}},
+	"dr65": {xx171Gap, []failureKind{failIntGetter, failDoubleGetter, failIntDecode, failDoubleDecode}},
+	"dr66": {xx171Gap, []failureKind{failIntGetter, failDoubleGetter, failIntDecode, failDoubleDecode}},
+	"dr67": {goWindowPortGap, []failureKind{failIntDecode}},
+	"dr68": {goWindowPortGap, []failureKind{failIntDecode}},
+	"dr69": {goWindowPortGap, []failureKind{failIntDecode}},
+	"dr70": {goWindowPortGap, []failureKind{failDoubleGetter, failDoubleDecode}},
+	"dr71": {goWindowPortGap, []failureKind{failDoubleGetter, failDoubleDecode}},
+	"dr72": {xx171Gap, []failureKind{failIntGetter, failIntDecode}},
 }
+
+const goWindowPortGap = "go.hocon#243: pending go window port"
+
+const xx171Gap = "pending xx.hocon#171"
 
 const xx167KnownGap = "xx.hocon#167: pending go window port"
 
@@ -146,24 +178,69 @@ const xx139KnownGap = "o3co/xx.hocon#139 (resolution-model §8.3): a cycle of op
 	"field only — fixed by the resolution layer (o3co/xx.hocon#67 window); py: o3co/py.hocon#67"
 
 func TestDeferredResolutionFixtures(t *testing.T) {
-	entries, err := os.ReadDir(drYAMLDir)
+	runDRFixtures(t, drYAMLDir, drKnownGaps)
+}
+
+// drCase is one scenario file to run, with its known gap if it has one.
+type drCase struct {
+	id, path string
+	gap      *knownGap
+}
+
+// planDRFixtures lists the scenarios in dir, each with its gap, and the ids
+// of the gaps whose scenario is not in dir (not yet published).
+func planDRFixtures(dir string, gaps map[string]knownGap) (run []drCase, unpublished []string, err error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("ReadDir %s: %v (did you run 'make testdata'?)", drYAMLDir, err)
+		return nil, nil, err
 	}
+	present := map[string]bool{}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") {
 			continue
 		}
-		id := scenarioID(e.Name())
-		if reason, skip := drYAMLSkip[id]; skip {
-			t.Run(id, func(t *testing.T) { t.Skip(reason) })
+		c := drCase{id: scenarioID(e.Name()), path: filepath.Join(dir, e.Name())}
+		if gap, ok := gaps[c.id]; ok {
+			c.gap = &gap
+		}
+		present[c.id] = true
+		run = append(run, c)
+	}
+	for id := range gaps {
+		if !present[id] {
+			unpublished = append(unpublished, id)
+		}
+	}
+	sort.Strings(unpublished)
+	return run, unpublished, nil
+}
+
+func runDRFixtures(t *testing.T, dir string, gaps map[string]knownGap) {
+	t.Helper()
+	run, unpublished, err := planDRFixtures(dir, gaps)
+	if err != nil {
+		t.Fatalf("ReadDir %s: %v (did you run 'make testdata'?)", dir, err)
+	}
+	for _, c := range run {
+		if reason, skip := drYAMLSkip[c.id]; skip {
+			// A skipped scenario still has only keys the runner knows.
+			t.Run(c.id, func(t *testing.T) {
+				if _, err := readScenario(c.path); err != nil {
+					t.Fatal(err)
+				}
+				t.Skip(reason)
+			})
 			continue
 		}
-		if gap, ok := drKnownGaps[id]; ok {
-			t.Run(id, func(t *testing.T) { runKnownGap(t, id, filepath.Join(drYAMLDir, e.Name()), gap) })
+		if c.gap != nil {
+			t.Run(c.id, func(t *testing.T) { runKnownGap(t, c.id, c.path, *c.gap) })
 			continue
 		}
-		t.Run(id, func(t *testing.T) { runScenario(t, id, filepath.Join(drYAMLDir, e.Name())) })
+		t.Run(c.id, func(t *testing.T) { runScenario(t, c.id, c.path) })
+	}
+	for _, id := range unpublished {
+		reason := gaps[id].reason
+		t.Run(id, func(t *testing.T) { t.Skipf("known gap, fixture not yet published (%s)", reason) })
 	}
 }
 
@@ -191,8 +268,9 @@ type scenarioT interface {
 type gapRecorder struct {
 	t          *testing.T
 	expected   []failureKind
-	mismatches []string // failures of an expected kind
-	failures   []string // anything else: still a real failure
+	mismatches []string             // failures of an expected kind
+	seen       map[failureKind]bool // the expected kinds that failed
+	failures   []string             // anything else: still a real failure
 }
 
 func (r *gapRecorder) Helper() {}
@@ -218,6 +296,10 @@ func reportFailure(t scenarioT, kind failureKind, format string, args ...any) {
 		for _, k := range rec.expected {
 			if k == kind {
 				rec.mismatches = append(rec.mismatches, kind.String()+": "+fmt.Sprintf(format, args...))
+				if rec.seen == nil {
+					rec.seen = map[failureKind]bool{}
+				}
+				rec.seen[kind] = true
 				return
 			}
 		}
@@ -237,13 +319,39 @@ func fatalFailure(t scenarioT, kind failureKind, format string, args ...any) {
 	t.Fatalf(format, args...)
 }
 
-// runKnownGap runs a drKnownGaps scenario and requires it to fail with the
-// gap's kinds only. A panic in the scenario is recorded as a failure of no
-// expected kind, so it fails the test without aborting the test binary.
+// checkGapEntry requires a gap to list at least one kind, each once, and never
+// "other": a runner failure is never a gap's expected failure.
+func checkGapEntry(gap knownGap) error {
+	listed := map[failureKind]bool{}
+	for _, k := range gap.kinds {
+		if k == failOther || listed[k] {
+			return fmt.Errorf("lists %q twice or lists \"other\"", k)
+		}
+		listed[k] = true
+	}
+	if len(listed) == 0 {
+		return errors.New("lists no kind")
+	}
+	return nil
+}
+
+// runKnownGap runs a drKnownGaps scenario and requires it to fail with
+// exactly the gap's kinds.
 func runKnownGap(t *testing.T, id, yamlPath string, gap knownGap) {
 	t.Helper()
-	reason := gap.reason
-	rec := &gapRecorder{t: t, expected: gap.kinds}
+	failure, skip := gapVerdict(id, gap, recordScenario(t, id, yamlPath, gap.kinds))
+	if failure != "" {
+		t.Fatal(failure)
+	}
+	t.Skip(skip)
+}
+
+// recordScenario runs a scenario against a gapRecorder expecting kinds. A
+// panic in the scenario is recorded as a failure of no expected kind, so it
+// fails the test without aborting the test binary.
+func recordScenario(t *testing.T, id, yamlPath string, kinds []failureKind) *gapRecorder {
+	t.Helper()
+	rec := &gapRecorder{t: t, expected: kinds}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -255,25 +363,40 @@ func runKnownGap(t *testing.T, id, yamlPath string, gap knownGap) {
 		runScenario(rec, id, yamlPath)
 	}()
 	<-done
+	return rec
+}
+
+// gapVerdict judges a known gap's recorded run: the failure message when the
+// run is not exactly the gap's failure, otherwise the skip message.
+func gapVerdict(id string, gap knownGap, rec *gapRecorder) (failure, skip string) {
+	if err := checkGapEntry(gap); err != nil {
+		return fmt.Sprintf("scenario %s: drKnownGaps entry %v: fix the entry", id, err), ""
+	}
 	if len(rec.failures) > 0 {
-		t.Fatalf("scenario %s (known gap, but failed for another reason):\n%s", id, strings.Join(rec.failures, "\n"))
+		return fmt.Sprintf("scenario %s (known gap, but failed for another reason):\n%s", id, strings.Join(rec.failures, "\n")), ""
 	}
 	if len(rec.mismatches) == 0 {
-		t.Fatalf("scenario %s: listed in drKnownGaps but passes — remove the entry (%s)", id, reason)
+		return fmt.Sprintf("scenario %s: listed in drKnownGaps but passes — remove the entry (%s)", id, gap.reason), ""
 	}
-	t.Skipf("known gap: %s\n%s", reason, strings.Join(rec.mismatches, "\n"))
+	var closed []string
+	for _, k := range gap.kinds {
+		if !rec.seen[k] {
+			closed = append(closed, k.String())
+		}
+	}
+	if len(closed) > 0 {
+		return fmt.Sprintf("scenario %s: drKnownGaps lists %s, which no longer fail — remove them (%s)\n%s",
+			id, strings.Join(closed, ", "), gap.reason, strings.Join(rec.mismatches, "\n")), ""
+	}
+	return "", fmt.Sprintf("known gap: %s\n%s", gap.reason, strings.Join(rec.mismatches, "\n"))
 }
 
 func runScenario(t scenarioT, id, yamlPath string) {
 	t.Helper()
 
-	data, err := os.ReadFile(yamlPath)
+	sc, err := readScenario(yamlPath)
 	if err != nil {
-		t.Fatalf("read %s: %v", yamlPath, err)
-	}
-	var sc yamlscenario.Scenario
-	if err := yaml.Unmarshal(data, &sc); err != nil {
-		t.Fatalf("yaml.Unmarshal %s: %v", yamlPath, err)
+		t.Fatalf("%v", err)
 	}
 
 	// Build sources -> Config artefacts.
@@ -307,6 +430,20 @@ func runScenario(t scenarioT, id, yamlPath string) {
 	default:
 		t.Fatalf("scenario %s: unknown expect.outcome %q", id, sc.Expect.Outcome)
 	}
+}
+
+// readScenario reads a scenario file; a key the schema does not define is an
+// error, not a key to skip.
+func readScenario(yamlPath string) (yamlscenario.Scenario, error) {
+	data, err := os.ReadFile(yamlPath)
+	if err != nil {
+		return yamlscenario.Scenario{}, fmt.Errorf("read %s: %w", yamlPath, err)
+	}
+	sc, err := yamlscenario.Decode(data)
+	if err != nil {
+		return yamlscenario.Scenario{}, fmt.Errorf("decode %s: %w", yamlPath, err)
+	}
+	return sc, nil
 }
 
 func buildSource(src yamlscenario.Source) (*hocon.Config, error) {
@@ -642,7 +779,7 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 	// A getter assertion sets exactly one expectation; one this runner does
 	// not know would otherwise pass without calling a getter.
 	set := 0
-	for _, isSet := range []bool{g.ExpectString != nil, g.ExpectInt != nil, g.ExpectBool != nil,
+	for _, isSet := range []bool{g.ExpectString != nil, g.ExpectInt != nil, g.ExpectDouble != nil,
 		g.ExpectObject != nil, g.ExpectArray != nil, g.ExpectError != ""} {
 		if isSet {
 			set++
@@ -652,15 +789,25 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 		reportFailure(t, failOther, "scenario %s getter %q: want exactly one expectation, got %d", id, g.Path, set)
 		return
 	}
+	if g.Probe != "" {
+		reads, ok := numberReads[g.Probe]
+		switch {
+		case !ok:
+			reportFailure(t, failOther, "scenario %s getter %q: unknown probe %q", id, g.Path, g.Probe)
+		case g.ExpectError == "":
+			reportFailure(t, failOther, "scenario %s getter %q: probe %q without expectError", id, g.Path, g.Probe)
+		default:
+			probeNumberError(t, id, cfg, g, reads)
+		}
+		return
+	}
 	switch g.ExpectError {
 	case "", "NotResolved":
 	case "TypeError":
 		// The string getter raises WrongType on a value of another type,
 		// resolved or not (Lightbend's ConfigException.WrongType): a type
 		// mismatch, not a missing key, a null or NotResolved.
-		_, err := cfg.GetStringE(g.Path)
-		var ce *hocon.ConfigError
-		if !errors.As(err, &ce) || errors.Is(err, hocon.ErrNotResolved) || !strings.HasPrefix(ce.Message, "expected ") {
+		if _, err := cfg.GetStringE(g.Path); !wrongType(err) {
 			reportFailure(t, failGetter, "scenario %s getter %q: want a type error (WrongType), got %v", id, g.Path, err)
 		}
 		return
@@ -692,13 +839,9 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 			reportFailure(t, failGetter, "scenario %s getter %q: got %q (%v) want %q", id, g.Path, got, err, *g.ExpectString)
 		}
 	case g.ExpectInt != nil:
-		if got, err := cfg.GetInt64E(g.Path); err != nil || got != *g.ExpectInt {
-			reportFailure(t, failGetter, "scenario %s getter %q: got %d (%v) want %d", id, g.Path, got, err, *g.ExpectInt)
-		}
-	case g.ExpectBool != nil:
-		if got, err := cfg.GetBoolE(g.Path); err != nil || got != *g.ExpectBool {
-			reportFailure(t, failGetter, "scenario %s getter %q: got %v (%v) want %v", id, g.Path, got, err, *g.ExpectBool)
-		}
+		checkNumber(t, id, cfg, g.Path, numberReads["int"], int64(*g.ExpectInt))
+	case g.ExpectDouble != nil:
+		checkNumber(t, id, cfg, g.Path, numberReads["double"], *g.ExpectDouble)
 	case g.ExpectObject != nil:
 		sub, err := cfg.GetConfigE(g.Path)
 		if err != nil {
@@ -730,26 +873,92 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 			reportFailure(t, failGetter, "scenario %s getter %q: len(actual)=%d want %d", id, g.Path, len(actual), len(g.ExpectArray))
 			return
 		}
-		for i, ev := range g.ExpectArray {
-			expectedInt, ok := numericToInt(ev)
-			if !ok {
-				continue
-			}
-			if int64(actual[i]) != expectedInt {
-				reportFailure(t, failGetter, "scenario %s getter %q[%d]: got %d want %d", id, g.Path, i, actual[i], expectedInt)
+		for i, want := range g.ExpectArray {
+			if int64(actual[i]) != int64(want) {
+				reportFailure(t, failGetter, "scenario %s getter %q[%d]: got %d want %d", id, g.Path, i, actual[i], want)
 			}
 		}
 	}
 }
 
-func numericToInt(v any) (int64, bool) {
-	switch x := v.(type) {
-	case int:
-		return int64(x), true
-	case int64:
-		return x, true
-	case float64:
-		return int64(x), true
+// typedRead is one reading of a number at a path, and the failure kind it
+// reports.
+type typedRead struct {
+	kind failureKind
+	name string
+	read func(cfg *hocon.Config, path string) (any, error)
+}
+
+// numberReads are the integer and the double readings, by probe name: the
+// getter, and the typed decode into the same Go type, which asserts the same
+// expectations (fixture-conventions, "Typed number getters").
+var numberReads = map[string][]typedRead{
+	"int": {
+		{failIntGetter, "GetInt64E", func(cfg *hocon.Config, path string) (any, error) {
+			v, err := cfg.GetInt64E(path)
+			return v, err
+		}},
+		{failIntDecode, "UnmarshalPath int64", func(cfg *hocon.Config, path string) (any, error) {
+			var v int64
+			err := cfg.UnmarshalPath(path, &v)
+			return v, err
+		}},
+	},
+	"double": {
+		{failDoubleGetter, "GetFloat64E", func(cfg *hocon.Config, path string) (any, error) {
+			v, err := cfg.GetFloat64E(path)
+			return v, err
+		}},
+		{failDoubleDecode, "UnmarshalPath float64", func(cfg *hocon.Config, path string) (any, error) {
+			var v float64
+			err := cfg.UnmarshalPath(path, &v)
+			return v, err
+		}},
+	},
+}
+
+// checkNumber requires each reading to give want (an int64 or a float64).
+func checkNumber(t scenarioT, id string, cfg *hocon.Config, path string, reads []typedRead, want any) {
+	t.Helper()
+	for _, r := range reads {
+		if got, err := r.read(cfg, path); err != nil || got != want {
+			reportFailure(t, r.kind, "scenario %s getter %q: %s got %v (%v) want %v", id, path, r.name, got, err, want)
+		}
 	}
-	return 0, false
+}
+
+// probeNumberError requires each reading to raise the assertion's error.
+func probeNumberError(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterAssert, reads []typedRead) {
+	t.Helper()
+	for _, r := range reads {
+		got, err := r.read(cfg, g.Path)
+		var ok bool
+		switch g.ExpectError {
+		case "TypeError":
+			ok = wrongType(err)
+		case "NotResolved":
+			ok = errors.Is(err, hocon.ErrNotResolved)
+		default:
+			reportFailure(t, failOther, "scenario %s getter %q: unknown expectError %q", id, g.Path, g.ExpectError)
+			return
+		}
+		if !ok {
+			reportFailure(t, r.kind, "scenario %s getter %q: %s want %s, got %v (%v)", id, g.Path, r.name, g.ExpectError, got, err)
+		}
+	}
+}
+
+// wrongType reports whether err is a type mismatch (Lightbend's WrongType):
+// a getter's "expected <type>" ConfigError, or the typed decode's
+// "hocon: expected <type>" error. A missing key, a null and NotResolved are
+// not.
+func wrongType(err error) bool {
+	if err == nil || errors.Is(err, hocon.ErrNotResolved) {
+		return false
+	}
+	var ce *hocon.ConfigError
+	if errors.As(err, &ce) {
+		return strings.HasPrefix(ce.Message, "expected ")
+	}
+	return strings.Contains(err.Error(), "hocon: expected ")
 }
