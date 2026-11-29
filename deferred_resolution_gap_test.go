@@ -1,0 +1,147 @@
+// Copyright 2026 1o1 Co. Ltd.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+
+package hocon_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// zz01 stands for a fixture of an open xx.hocon PR: go reads a = 1, the
+// scenario wants 2, so the integer getter and the int64 decode both fail.
+const zz01Failing = `description: a stand-in known gap
+sources:
+  receiver:
+    parseString: "a = 1"
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: false, useSystemEnvironment: false, as: result }
+expect:
+  outcome: success
+  isResolved: true
+  getter:
+    - { path: "a", expectInt: 2 }
+`
+
+func writeScenario(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// verdictOf runs the scenario at path as the known gap gap.
+func verdictOf(t *testing.T, path string, gap knownGap) (failure, skip string) {
+	t.Helper()
+	return gapVerdict("zz01", gap, recordScenario(t, "zz01", path, gap.kinds))
+}
+
+// A known gap whose fixture is not published yet is neither a pass nor a fail;
+// once the fixture is on disk, it is an ordinary typed gap.
+func TestDeferredResolutionGapStates(t *testing.T) {
+	gap := knownGap{"stand-in", []failureKind{failIntGetter, failIntDecode}}
+	gaps := map[string]knownGap{"zz01": gap}
+
+	t.Run("absent: not yet published", func(t *testing.T) {
+		dir := t.TempDir()
+		run, unpublished, err := planDRFixtures(dir, gaps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(run) != 0 || !slices.Equal(unpublished, []string{"zz01"}) {
+			t.Fatalf("run=%v unpublished=%v, want no run and zz01 unpublished", run, unpublished)
+		}
+		// The real driver stays green: a skip, not a "listed gap passes".
+		runDRFixtures(t, dir, gaps)
+	})
+
+	t.Run("present: an ordinary typed gap", func(t *testing.T) {
+		dir := t.TempDir()
+		path := writeScenario(t, dir, "zz01-stand-in.yaml", zz01Failing)
+		run, unpublished, err := planDRFixtures(dir, gaps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(unpublished) != 0 || len(run) != 1 || run[0].id != "zz01" || run[0].gap == nil {
+			t.Fatalf("run=%v unpublished=%v, want zz01 run with its gap", run, unpublished)
+		}
+		if failure, skip := verdictOf(t, path, gap); failure != "" || skip == "" {
+			t.Fatalf("the gap should hold: failure=%q", failure)
+		}
+		runDRFixtures(t, dir, gaps)
+	})
+
+	dir := t.TempDir()
+	failing := writeScenario(t, dir, "zz01-failing.yaml", zz01Failing)
+	for _, tc := range []struct {
+		name, path string
+		gap        knownGap
+		want       string
+	}{
+		{"a kind the gap does not list", failing,
+			knownGap{"stand-in", []failureKind{failIntGetter}}, "not expected for this gap"},
+		{"another kind than the gap's", failing,
+			knownGap{"stand-in", []failureKind{failGetter}}, "not expected for this gap"},
+		{"a listed kind that no longer fails", failing,
+			knownGap{"stand-in", []failureKind{failIntGetter, failIntDecode, failJSON}}, "no longer fail"},
+		{"the scenario passes", writeScenario(t, dir, "zz01-passing.yaml", strings.Replace(zz01Failing, "expectInt: 2", "expectInt: 1", 1)),
+			gap, "passes — remove the entry"},
+		{"a runner error", writeScenario(t, dir, "zz01-runner.yaml", strings.Replace(zz01Failing, "op: take", "op: bogus", 1)),
+			gap, "failed for another reason"},
+		{"an unknown getter key", writeScenario(t, dir, "zz01-key.yaml", strings.Replace(zz01Failing, "expectInt: 2", "expectInt: 2, expectBogus: 2", 1)),
+			gap, "failed for another reason"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure, _ := verdictOf(t, tc.path, tc.gap)
+			if !strings.Contains(failure, tc.want) {
+				t.Fatalf("failure = %q, want it to contain %q", failure, tc.want)
+			}
+		})
+	}
+}
+
+// A key the runner does not know, next to keys it knows, fails the run
+// instead of being skipped (fixture-conventions, "Unknown keys").
+func TestDeferredResolutionRejectsUnknownKeys(t *testing.T) {
+	const passing = `description: reads a = 1
+sources:
+  receiver:
+    parseString: "a = 1"
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, as: result }
+expect:
+  outcome: success
+  isResolved: true
+  getter:
+    - { path: "a", expectInt: 1 }
+`
+	dir := t.TempDir()
+	if rec := recordScenario(t, "base", writeScenario(t, dir, "base.yaml", passing), nil); len(rec.failures) > 0 {
+		t.Fatalf("the unmutated scenario fails: %v", rec.failures)
+	}
+	for name, mutated := range map[string]string{
+		"getter key": strings.Replace(passing, "expectInt: 1 }", "expectInt: 1, expectBool: true }", 1),
+		"expect key": strings.Replace(passing, "isResolved: true", "isResolved: true\n  expectBogus: 1", 1),
+		"top key":    strings.Replace(passing, "description:", "bogus: 1\ndescription:", 1),
+		"step key":   strings.Replace(passing, "as: r0 }", "as: r0, bogus: 1 }", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := recordScenario(t, "mut", writeScenario(t, dir, "mut.yaml", mutated), nil)
+			if len(rec.failures) != 1 || !strings.Contains(rec.failures[0], "not found in type") {
+				t.Fatalf("failures = %v, want one unknown-field failure", rec.failures)
+			}
+		})
+	}
+}

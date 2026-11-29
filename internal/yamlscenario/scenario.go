@@ -14,6 +14,26 @@
 //	testdata/hocon/deferred-resolution/README.md
 package yamlscenario
 
+import (
+	"bytes"
+	"fmt"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Decode reads a scenario document and rejects any key the schema does not
+// define, at every level (xx.hocon fixture-conventions, "Unknown keys"): a key
+// a runner skips would pass without being checked.
+func Decode(data []byte) (Scenario, error) {
+	var sc Scenario
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&sc); err != nil {
+		return Scenario{}, fmt.Errorf("yamlscenario: %w", err)
+	}
+	return sc, nil
+}
+
 // Scenario is the top-level YAML document.
 type Scenario struct {
 	Description   string            `yaml:"description"`
@@ -57,11 +77,14 @@ type Expect struct {
 	ErrorContains string         `yaml:"errorContains,omitempty"`
 }
 
+// GetterAssert is one getter expectation. Probe names the getter an
+// ExpectError assertion probes with: "" (the string getter), "int" or "double".
 type GetterAssert struct {
 	Path         string         `yaml:"path"`
+	Probe        string         `yaml:"probe,omitempty"`
 	ExpectString *string        `yaml:"expectString,omitempty"`
 	ExpectInt    *int64         `yaml:"expectInt,omitempty"`
-	ExpectBool   *bool          `yaml:"expectBool,omitempty"`
+	ExpectDouble *float64       `yaml:"expectDouble,omitempty"`
 	ExpectObject map[string]any `yaml:"expectObject,omitempty"`
 	ExpectArray  []any          `yaml:"expectArray,omitempty"`
 	ExpectError  string         `yaml:"expectError,omitempty"` // e.g. "NotResolved"
