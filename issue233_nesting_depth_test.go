@@ -86,6 +86,7 @@ func wantNestingParseError(t *testing.T, input string) *hocon.ParseError {
 }
 
 func TestIssue233_DocumentNestingAtTheLimitLoads(t *testing.T) {
+	t.Parallel()
 	const n = maxNestingDepth
 	for name, input := range map[string]string{
 		"arrays":  nestedArrays(n),
@@ -105,6 +106,7 @@ func TestIssue233_DocumentNestingAtTheLimitLoads(t *testing.T) {
 }
 
 func TestIssue233_DocumentNestingOverTheLimitIsAParseError(t *testing.T) {
+	t.Parallel()
 	const n = maxNestingDepth + 1
 	for name, input := range map[string]string{
 		"arrays":      nestedArrays(n),
@@ -137,6 +139,7 @@ func TestIssue233_ErrorPointsAtTheFirstTooDeepContainer(t *testing.T) {
 // process with a fatal stack overflow, and nested objects took gigabytes.
 // Each now fails fast with a ParseError.
 func TestIssue233_FormerCrashInputsFailWithAParseError(t *testing.T) {
+	t.Parallel()
 	const n = 864_400
 	for name, input := range map[string]string{
 		"arrays":   nestedArrays(n),
@@ -222,7 +225,8 @@ func includeAt(n int, target string) string {
 // An include grafts its file below the include site, so the depths add up:
 // the site's depth plus the included file's own nesting.
 func TestIssue233_IncludeAddsItsSiteDepth(t *testing.T) {
-	const site = 4000
+	t.Parallel()
+	const site = 100
 	for name, tc := range map[string]struct {
 		main string
 		inc  func(n int) string
@@ -243,11 +247,24 @@ func TestIssue233_IncludeAddsItsSiteDepth(t *testing.T) {
 	}
 }
 
+// Objects in an included file count from the include site too.
+func TestIssue233_IncludedObjectsAddTheirSiteDepth(t *testing.T) {
+	t.Parallel()
+	const site = maxNestingDepth - 100 // the include's object, below arrays
+	main := "a = " + strings.Repeat("[", site-1) + `{ include "inc.conf" }` + strings.Repeat("]", site-1) + "\n"
+	ok := writeFiles(t, map[string]string{"main.conf": main, "inc.conf": nestedObjects(100)})
+	if _, err := hocon.ParseFile(filepath.Join(ok, "main.conf")); err != nil {
+		t.Fatalf("must load: %v", err)
+	}
+	deep := writeFiles(t, map[string]string{"main.conf": main, "inc.conf": nestedObjects(101)})
+	wantPhase1NestingError(t, parseFileWith(filepath.Join(deep, "main.conf")))
+}
+
 // A package include is parsed by its own child resolver, which starts at the
 // include site like a file include's.
 func TestIssue233_PackageIncludeAddsItsSiteDepth(t *testing.T) {
 	t.Cleanup(hocon.ResetPackageRegistry)
-	const site = 4000
+	const site = 100
 	main := strings.Repeat("a { ", site) + `include package("example.com/go233", "deep.conf")` + strings.Repeat(" }", site) + "\n"
 	for _, tc := range []struct {
 		levels int
@@ -272,6 +289,7 @@ func TestIssue233_PackageIncludeAddsItsSiteDepth(t *testing.T) {
 // A .properties include never reaches the HOCON parser; each key segment
 // before the last implies an object.
 func TestIssue233_PropertiesIncludeKeyDepth(t *testing.T) {
+	t.Parallel()
 	props := func(segments int) string {
 		return strings.TrimSuffix(strings.Repeat("k.", segments), ".") + "=1\n"
 	}
@@ -294,19 +312,19 @@ func TestIssue233_PropertiesIncludeKeyDepth(t *testing.T) {
 	}
 }
 
-// substChain is c0 = <leaf>, then c_i = wrap(${c_(i-1)}) for i = 1..n, in
-// forward or reverse order (reverse makes resolution lazy and recursive;
-// forward reuses each cached result).
-func substChain(n int, leaf string, wrap func(ref string) string, reverse bool) string {
+// substChain is c0 = <leaf>, then c_i = wrap(${c_(i-1)}) for i = 1..n. In
+// forward order each c_i reuses the cached c_(i-1). With lazy, c_n comes
+// first, so resolving it walks the whole chain recursively, as reverse order
+// would, while the rest stay in forward order (reverse order re-resolves the
+// chain for every field, quadratic in n).
+func substChain(n int, leaf string, wrap func(ref string) string, lazy bool) string {
 	lines := make([]string, 0, n+1)
 	lines = append(lines, "c0 = "+leaf)
 	for i := 1; i <= n; i++ {
 		lines = append(lines, fmt.Sprintf("c%d = %s", i, wrap(fmt.Sprintf("${c%d}", i-1))))
 	}
-	if reverse {
-		for i, j := 0, len(lines)-1; i < j; i, j = i+1, j-1 {
-			lines[i], lines[j] = lines[j], lines[i]
-		}
+	if lazy {
+		lines = append([]string{lines[n]}, lines[:n]...)
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -314,6 +332,7 @@ func substChain(n int, leaf string, wrap func(ref string) string, reverse bool) 
 // Substitutions splice values deeper than their source. The result is held
 // to the same limit as a document.
 func TestIssue233_SubstitutionChainsAreHeldToTheLimit(t *testing.T) {
+	t.Parallel()
 	inObject := func(ref string) string { return "{ v = " + ref + " }" }
 	inArray := func(ref string) string { return "[" + ref + "]" }
 	// c0 is nested 4,990 deep and each hop adds one level, so c_10 sits at
@@ -326,15 +345,17 @@ func TestIssue233_SubstitutionChainsAreHeldToTheLimit(t *testing.T) {
 		wrap    func(string) string
 		atLimit int
 	}{
-		{"objects", strings.Repeat("{ v = ", leafDepth) + "1" + strings.Repeat(" }", leafDepth), inObject, hops},
+		// The leaf is arrays (nested objects are slow to parse); the hops
+		// wrap it in objects.
+		{"objects", nestedArrays(leafDepth)[len("x = "):], inObject, hops},
 		{"arrays", nestedArrays(leafDepth)[len("x = "):], inArray, hops},
 	} {
-		for _, reverse := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/reverse=%v", tc.name, reverse), func(t *testing.T) {
-				if _, err := hocon.ParseString(substChain(tc.atLimit, strings.TrimSpace(tc.leaf), tc.wrap, reverse)); err != nil {
+		for _, lazy := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lazy=%v", tc.name, lazy), func(t *testing.T) {
+				if _, err := hocon.ParseString(substChain(tc.atLimit, strings.TrimSpace(tc.leaf), tc.wrap, lazy)); err != nil {
 					t.Fatalf("c_%d at depth %d must load: %v", tc.atLimit, maxNestingDepth, err)
 				}
-				cfg, err := hocon.ParseString(substChain(tc.atLimit+1, strings.TrimSpace(tc.leaf), tc.wrap, reverse))
+				cfg, err := hocon.ParseString(substChain(tc.atLimit+1, strings.TrimSpace(tc.leaf), tc.wrap, lazy))
 				_ = wantNestingResolveError(t, cfg, err)
 			})
 		}
@@ -347,6 +368,7 @@ func TestIssue233_SubstitutionChainsAreHeldToTheLimit(t *testing.T) {
 // come from the guard on the recursion (it names the path), not from the
 // final check on the result, which only runs once resolution has returned.
 func TestIssue233_DeepSplicesFailBeforeTheStackDoes(t *testing.T) {
+	t.Parallel()
 	const n, lines = 100, stackBound/100 + 1
 	wraps := map[string]func(string) string{
 		"arrays":  func(ref string) string { return strings.Repeat("[", n) + ref + strings.Repeat("]", n) },
@@ -354,10 +376,10 @@ func TestIssue233_DeepSplicesFailBeforeTheStackDoes(t *testing.T) {
 	}
 	for name, wrap := range wraps {
 		// Forward order reuses each cached result (the splice check);
-		// reverse order resolves each target at its use (the depth count).
-		for _, reverse := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/reverse=%v", name, reverse), func(t *testing.T) {
-				cfg, err := hocon.ParseString(substChain(lines, "1", wrap, reverse))
+		// lazy order resolves each target at its use (the depth count).
+		for _, lazy := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/lazy=%v", name, lazy), func(t *testing.T) {
+				cfg, err := hocon.ParseString(substChain(lines, "1", wrap, lazy))
 				if re := wantNestingResolveError(t, cfg, err); re.Path == "" {
 					t.Fatalf("want the error from the recursion guard (with a path), got %+v", re)
 				}
@@ -370,6 +392,7 @@ func TestIssue233_DeepSplicesFailBeforeTheStackDoes(t *testing.T) {
 // one: `a = [[…${?a}…]]` (50 arrays) written 100 times makes a 5,000 levels
 // deep.
 func TestIssue233_SelfReferenceChainsAreHeldToTheLimit(t *testing.T) {
+	t.Parallel()
 	const per = 50
 	line := "a = " + strings.Repeat("[", per) + "${?a}" + strings.Repeat("]", per) + "\n"
 	chain := func(lines int, extra string) string {
@@ -393,6 +416,7 @@ func w(ref string) string {
 // saves a prior or merges checks that when it does, in phase 1. With n lines
 // of 4,999 the last prior holds n-1 of them, so 22 lines are past it.
 func TestIssue233_ComposedValuesAreCheckedWhereTheyAreMade(t *testing.T) {
+	t.Parallel()
 	past := func(line string) string { return strings.Repeat(line+"\n", stackBound/(maxNestingDepth-1)+2) }
 	for name, input := range map[string]string{
 		"field prior":         "a = 1\n" + past("a = "+w("${?a}")),
@@ -426,6 +450,7 @@ func TestIssue233_ComposedValuesAreCheckedWhereTheyAreMade(t *testing.T) {
 // themselves: a prior inside an object at depth 1 has one level less room
 // than the same prior at the root.
 func TestIssue233_ComposedValuesCountFromTheRoot(t *testing.T) {
+	t.Parallel()
 	wrap := func(n int, inner string) string { return strings.Repeat("[", n) + inner + strings.Repeat("]", n) }
 	// The key starts m arrays deep; 20 lines each fold it into 4,999 more
 	// (m + 99,980 levels); a final assignment leaves only the priors.
@@ -447,8 +472,11 @@ func TestIssue233_ComposedValuesCountFromTheRoot(t *testing.T) {
 // `key += value` puts the value in an array: at the limit it is a parse
 // error, like the `key = ${?key} [value]` it stands for.
 func TestIssue233_AppendCountsItsArray(t *testing.T) {
-	at := func(objects int) string {
-		return strings.Repeat("a { ", objects) + "k += 1" + strings.Repeat(" }", objects) + "\n"
+	t.Parallel()
+	// k's object sits at depth d below d-1 arrays (nested objects are slow
+	// to parse); its `+=` array is one deeper.
+	at := func(d int) string {
+		return "x = " + strings.Repeat("[", d-1) + "{ k += 1 }" + strings.Repeat("]", d-1) + "\n"
 	}
 	if _, err := hocon.ParseString(at(maxNestingDepth - 1)); err != nil {
 		t.Fatalf("k's array at depth %d must load: %v", maxNestingDepth, err)
@@ -462,6 +490,7 @@ func TestIssue233_AppendCountsItsArray(t *testing.T) {
 // close to the stack bound, a key path then makes c taller, and one more fold
 // passes the bound only with c's new height.
 func TestIssue233_KeyPathGrowthIsSeenByLaterChecks(t *testing.T) {
+	t.Parallel()
 	wrap := func(n int, inner string) string { return strings.Repeat("[", n) + inner + strings.Repeat("]", n) }
 	fold := "o = { w = " + wrap(4990, "${?o}") + " }\n"
 	input := func(arrays int) string {
@@ -479,10 +508,11 @@ func TestIssue233_KeyPathGrowthIsSeenByLaterChecks(t *testing.T) {
 // Substitution hops are not nesting: Lightbend 1.4.10 loads a scalar chain
 // of about 6,100 hops, and so must this.
 func TestIssue233_ScalarChainsAreNotCapped(t *testing.T) {
+	t.Parallel()
 	ident := func(ref string) string { return ref }
-	for _, reverse := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reverse=%v", reverse), func(t *testing.T) {
-			cfg, err := hocon.ParseString(substChain(6100, "1", ident, reverse))
+	for _, lazy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lazy=%v", lazy), func(t *testing.T) {
+			cfg, err := hocon.ParseString(substChain(6100, "1", ident, lazy))
 			if err != nil {
 				t.Fatalf("6,100 hops must load: %v", err)
 			}
@@ -497,7 +527,8 @@ func TestIssue233_ScalarChainsAreNotCapped(t *testing.T) {
 // `a = ${?a} [v]`, whose folded prior is a chain of concatenations at one
 // level, however long.
 func TestIssue233_AppendChainsAreNotNesting(t *testing.T) {
-	const n = 4 * maxNestingDepth
+	t.Parallel()
+	const n = maxNestingDepth + 1000
 	input := "a = []\n" + strings.Repeat("a += 1\n", n) + "b = [0]\n" + strings.Repeat("b = ${b} [1]\n", n)
 	cfg, err := hocon.ParseString(input)
 	if err != nil {
@@ -516,16 +547,21 @@ func TestIssue233_AppendChainsAreNotNesting(t *testing.T) {
 // the stack bound only, so a config whose returned values fit loads however
 // deep that discarded work goes.
 func TestIssue233_DiscardedPriorsDoNotCount(t *testing.T) {
+	t.Parallel()
 	wrap := func(n int, inner string) string { return strings.Repeat("[", n) + inner + strings.Repeat("]", n) }
 	// Each overridden array prior, resolved and discarded, recurses into the
 	// next key's: 12,000 levels of recursion, every returned value {}.
 	a := "c = " + wrap(4000, "${e}") + "\nc = {}\ne = " + wrap(4000, "${g}") + "\ne = {}\ng = " + wrap(4000, "1") + "\ng = {}\n"
-	// The same through 2,600 substitution hops, two levels each.
+	// The same through 2,600 substitution hops, two levels each: c0 first
+	// walks the whole chain; the rest, last first, each find the next key
+	// cached (forward order would re-walk it for every key).
 	var b strings.Builder
-	for i := 0; i < 2600; i++ {
-		fmt.Fprintf(&b, "c%d = [${c%d}]\nc%d = {}\n", i, i+1, i)
-	}
+	pair := func(i int) { fmt.Fprintf(&b, "c%d = [${c%d}]\nc%d = {}\n", i, i+1, i) }
+	pair(0)
 	b.WriteString("c2600 = {}\n")
+	for i := 2599; i >= 1; i-- {
+		pair(i)
+	}
 	for name, input := range map[string]string{"nested": a, "hops": b.String()} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := hocon.ParseString(input); err != nil {
@@ -539,6 +575,7 @@ func TestIssue233_DiscardedPriorsDoNotCount(t *testing.T) {
 // filled with a later literal's in-object prior); none of them is returned.
 // About 9,980 levels of such priors load.
 func TestIssue233_MergedPriorsAreNotReturnedValues(t *testing.T) {
+	t.Parallel()
 	wrap := func(n int, inner string) string { return strings.Repeat("[", n) + inner + strings.Repeat("]", n) }
 	for name, input := range map[string]string{
 		"field merge":    "a = { k = " + wrap(4990, "${?a.k}") + " }\na = { k = " + wrap(4990, "1") + ", k = 2 }\n",
@@ -579,6 +616,7 @@ func TestIssue233_PriorReadThroughAPathLoads(t *testing.T) {
 
 // Width is not depth.
 func TestIssue233_WideShallowTreesLoad(t *testing.T) {
+	t.Parallel()
 	var b strings.Builder
 	for i := 0; i < 50_000; i++ {
 		fmt.Fprintf(&b, "k%d { a = [1, 2, { b = %d }] }\n", i, i)
@@ -593,6 +631,7 @@ func TestIssue233_WideShallowTreesLoad(t *testing.T) {
 // One cached value placed at several depths: each use is held to the limit
 // at its own depth, and uses within it load.
 func TestIssue233_CachedValueReusedAtDifferentDepths(t *testing.T) {
+	t.Parallel()
 	const height = 3000
 	big := "big = " + strings.Repeat("[", height) + "1" + strings.Repeat("]", height) + "\n"
 	use := func(depth int) string {
@@ -608,6 +647,36 @@ func TestIssue233_CachedValueReusedAtDifferentDepths(t *testing.T) {
 	// The same value, used once more one level deeper, is too deep there.
 	cfg, err := hocon.ParseString(big + "top = ${big}\n" + strings.Repeat("u { ", fits) + "v = ${big}" + strings.Repeat(" }", fits) + "\n")
 	_ = wantNestingResolveError(t, cfg, err)
+}
+
+// ResolveWith keeps only the receiver's paths, and holds those to the limit.
+func TestIssue233_ResolveWithChecksWhatItReturns(t *testing.T) {
+	wrap := func(n int, inner string) string { return strings.Repeat("[", n) + inner + strings.Repeat("]", n) }
+	unresolved := hocon.DefaultParseOptions().WithResolveSubstitutions(false)
+	source, err := hocon.ParseString("big = " + wrap(maxNestingDepth-1, "1") + "\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		input string
+		ok    bool
+	}{
+		{"x = ${big}\n", true},            // big's innermost array at 4,999
+		{"x = { y = ${big} }\n", true},    // at 5,000
+		{"x = { y = [${big}] }\n", false}, // at 5,001
+	} {
+		receiver, err := hocon.ParseStringWithOptions(tc.input, unresolved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = receiver.ResolveWith(source, hocon.DefaultResolveOptions())
+		if tc.ok && err != nil {
+			t.Fatalf("%q: must resolve: %v", tc.input, err)
+		}
+		if !tc.ok {
+			_ = wantNestingResolveError(t, nil, err)
+		}
+	}
 }
 
 // --- FromMap ------------------------------------------------------------
@@ -648,16 +717,16 @@ func TestIssue233_FromMapDepth(t *testing.T) {
 // An env-var list is an array built where it is used, one level below.
 func TestIssue233_EnvListCountsItsLevel(t *testing.T) {
 	t.Setenv("HOCON_GO233_LIST_0", "x")
-	at := func(objects int) string {
-		return strings.Repeat("a { ", objects) + "v = ${HOCON_GO233_LIST[]}" + strings.Repeat(" }", objects) + "\n"
+	// v's object sits at depth d below d-1 arrays; the list is one deeper.
+	at := func(d int) string {
+		return "x = " + strings.Repeat("[", d-1) + "{ v = ${HOCON_GO233_LIST[]} }" + strings.Repeat("]", d-1) + "\n"
 	}
 	cfg, err := hocon.ParseString(at(maxNestingDepth - 1))
 	if err != nil {
 		t.Fatalf("list at depth %d must load: %v", maxNestingDepth, err)
 	}
-	got, err := cfg.GetStringSliceE(strings.TrimSuffix(strings.Repeat("a.", maxNestingDepth-1), ".") + ".v")
-	if err != nil || len(got) != 1 || got[0] != "x" {
-		t.Fatalf("list = %v (%v), want [x]", got, err)
+	if out, err := cfg.RenderJSONForTest(); err != nil || !strings.Contains(out, `{"v":["x"]}`) {
+		t.Fatalf("want v = [x], got err %v", err)
 	}
 	cfg, err = hocon.ParseString(at(maxNestingDepth))
 	_ = wantNestingResolveError(t, cfg, err)

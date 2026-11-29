@@ -47,13 +47,20 @@ import (
 //     use-site depth plus the height of a cached result, one below the use
 //     site for an env list; merges never go deeper than their operands — so
 //     the exact walk only runs for a result that may be too deep.
+//
+// Not bounded: recursion through substitution hops and concatenations
+// (a reverse chain `c_i = ${c_(i-1)}`, `a += 1` written n times), which add
+// no nesting. Each costs stack (about 2.5 KB per hop, 0.5 KB per append), but
+// reaching 1 GB takes about 400,000 hops or 2,000,000 appends, whose
+// resolution is quadratic in time (10,000 reverse hops take about a minute),
+// as it was before.
 const (
 	maxDepth   = parser.MaxNestingDepth
 	stackBound = 20 * maxDepth
 )
 
-// errNestingTooDeep is the ResolveError for a value nested deeper than the
-// bound; path, line and col locate it when known.
+// errNestingTooDeep is the ResolveError for a value of the config nested
+// deeper than maxDepth; path, line and col locate it when known.
 func errNestingTooDeep(path string, line, col int) *ResolveError {
 	return &ResolveError{
 		Message: fmt.Sprintf("nesting too deep: the resolved value would be nested more than %d levels of objects and arrays (go.hocon#233)", maxDepth),
@@ -63,21 +70,60 @@ func errNestingTooDeep(path string, line, col int) *ResolveError {
 	}
 }
 
+// errTooDeepToResolve is the ResolveError for what passes stackBound: values
+// the config does not return (what a key held before it was overridden), or
+// the recursion of resolving.
+func errTooDeepToResolve(path string, line, col int) *ResolveError {
+	return &ResolveError{
+		Message: fmt.Sprintf("nesting too deep: overridden values or values being resolved would be nested more than %d levels (go.hocon#233)", stackBound),
+		Path:    path,
+		Line:    line,
+		Col:     col,
+	}
+}
+
+// tooDeepKey returns the first key of root whose value (or, with priors,
+// saved prior) is taller than limit, so that the error can name it.
+func tooDeepKey(root *ObjectVal, limit int, priors bool) (string, bool) {
+	h := newHeights(true)
+	for _, k := range root.keys {
+		if h.exceeds(root.values[k], limit) {
+			return k, true
+		}
+	}
+	if priors {
+		for k, p := range root.priorValues {
+			if h.exceeds(p, limit) {
+				return k, true
+			}
+		}
+	}
+	return "", false
+}
+
 // heights memoizes the height of containers: 0 for a scalar or an unresolved
 // substitution, 1 + the tallest child for an object or an array, and the
 // tallest part for a concatenation, which merges its parts at its own level.
 // An object's saved priors count as children: the recursive walks over values
-// visit them. Values are shared (a prior holds the value it replaced), so the
-// memo keeps a walk linear in distinct containers.
+// visit them. Values are shared (a prior holds the value it replaced), so a
+// walk memoizes what it has seen and stays linear in distinct containers.
 //
-// A memoized height is only right while the value does not change. Phase-2
-// results never do (keepAll). In phase 1 arrays, concatenations and scalars
-// never change once built, but an object does when a key path assigns into
-// it — and a merge may share that object with a saved prior. setPath, the
-// only place that changes an object after it is built, bumps epoch; the
-// height of a value with an object anywhere below it is only reused within
-// the epoch it was computed in. (An object being built is not yet a value
-// anywhere, so no check can meet it.)
+// What is kept beyond one walk:
+//   - Phase 2 keeps everything (keepAll): its results never change, and the
+//     cache that reuses them keeps them alive anyway.
+//   - Phase 1 keeps the heights of values with no object below them
+//     (arrays, concatenations and scalars never change once built, and there
+//     are about as many of them as the input has), and, through keep, the
+//     height of each saved prior until forget is called for it once it is
+//     superseded. A prior is alive while it is saved, and the next prior of
+//     the same key usually holds it, so a chain of priors is checked in
+//     constant time per link; keeping every object would also keep each
+//     superseded merge result alive. An object changes in place when a key
+//     path assigns into it, and a merge may share that object with a saved
+//     prior; setPath, the only place that changes an object after it is
+//     built, bumps epoch, and a kept height with an object below it is only
+//     reused within its epoch. (An object being built is not yet a value
+//     anywhere, so no check can meet it.)
 type heights struct {
 	memo    map[Val]heightEntry
 	epoch   int
@@ -93,20 +139,6 @@ func newHeights(keepAll bool) *heights {
 	return &heights{memo: map[Val]heightEntry{}, keepAll: keepAll}
 }
 
-// known returns the memoized height of x, and whether it is permanent.
-func (h *heights) known(x Val) (n int, permanent, ok bool) {
-	switch x.(type) {
-	case *ObjectVal, *ArrayVal, *concatPlaceholder:
-	default:
-		return 0, true, true // scalars and substitutions
-	}
-	e, ok := h.memo[x]
-	if !ok || (!e.permanent && !h.keepAll && e.epoch != h.epoch) {
-		return 0, false, false // unknown, or computed before an object changed
-	}
-	return e.n, e.permanent, true
-}
-
 // exceeds reports whether the height of v is greater than limit. The walk is
 // iterative and stops as soon as it is deeper than limit, so neither a deep
 // value nor its own check can exhaust the stack.
@@ -115,11 +147,38 @@ func (h *heights) exceeds(v Val, limit int) bool {
 	return !ok || n > limit
 }
 
+// keep records the height n of v, a value phase 1 just saved as a prior.
+func (h *heights) keep(v Val, n int) {
+	if e, ok := h.memo[v]; !ok || !e.permanent {
+		h.memo[v] = heightEntry{n: n, epoch: h.epoch}
+	}
+}
+
+// forget drops what keep recorded for v, a prior that has been superseded.
+func (h *heights) forget(v Val) {
+	if e, ok := h.memo[v]; ok && !e.permanent {
+		delete(h.memo, v)
+	}
+}
+
 // height returns the height of v. It returns ok=false, without a height,
 // when the walk stops early because v is deeper than limit; a height it does
 // return can still exceed limit (a memoized part can be taller).
 func (h *heights) height(v Val, limit int) (n int, ok bool) {
-	if n, _, ok := h.known(v); ok {
+	walk := map[Val]int{} // this walk's heights of values with an object below
+	known := func(x Val) (n int, permanent, ok bool) {
+		switch x.(type) {
+		case *ObjectVal, *ArrayVal, *concatPlaceholder:
+		default:
+			return 0, true, true // scalars and substitutions
+		}
+		if e, ok := h.memo[x]; ok && (e.permanent || h.keepAll || e.epoch == h.epoch) {
+			return e.n, e.permanent, true
+		}
+		n, ok = walk[x]
+		return n, false, ok
+	}
+	if n, _, ok := known(v); ok {
 		return n, true
 	}
 	type frame struct {
@@ -143,7 +202,7 @@ func (h *heights) height(v Val, limit int) (n int, ok bool) {
 		if f.next < len(f.kids) {
 			k := f.kids[f.next]
 			f.next++
-			if n, permanent, ok := h.known(k); ok {
+			if n, permanent, ok := known(k); ok {
 				f.tallest = max(f.tallest, n)
 				f.object = f.object || !permanent
 				continue
@@ -155,8 +214,12 @@ func (h *heights) height(v Val, limit int) (n int, ok bool) {
 			stack = append(stack, nf)
 			continue
 		}
-		n := f.tallest + f.level
-		h.memo[f.v] = heightEntry{n: n, epoch: h.epoch, permanent: !f.object}
+		n = f.tallest + f.level
+		if f.object && !h.keepAll {
+			walk[f.v] = n
+		} else {
+			h.memo[f.v] = heightEntry{n: n, epoch: h.epoch, permanent: !f.object}
+		}
 		object := f.object
 		stack = stack[:top]
 		if top > 0 {
@@ -165,7 +228,7 @@ func (h *heights) height(v Val, limit int) (n int, ok bool) {
 			p.object = p.object || object
 		}
 	}
-	return h.memo[v].n, true
+	return n, true
 }
 
 // children returns the values one level below v and the level v adds.
@@ -182,10 +245,9 @@ func children(v Val) ([]Val, int) {
 		return kids, 1
 	case *ArrayVal:
 		return vv.Elements, 1
-	case *concatPlaceholder:
-		return vv.vals, 0
 	}
-	return nil, 0
+	// known treats every other type as a leaf, so v is a concatenation.
+	return v.(*concatPlaceholder).vals, 0
 }
 
 // descend enters a container node in phase 1, or fails when it would sit
@@ -204,25 +266,55 @@ func (r *resolver) ascend() { r.depth-- }
 // positioned is a parser node or field, which knows its source position.
 type positioned interface{ Pos() (line, col int) }
 
-// checkComposed fails, located at at, when a value phase 1 composed without
-// walking it (a folded prior, a rehydrated value, a deep merge, an included
+// noteComposed records an error, located at at, when a value phase 1
+// composed without walking it (a rehydrated value, a deep merge, an included
 // tree) would sit deeper than stackBound as the value of a key in an object
 // at depth base. A key's value itself is held to maxDepth as it is built
 // (descend); what this bounds beyond that is only ever walked, never
-// returned.
-func (r *resolver) checkComposed(v Val, base int, path string, at positioned) error {
-	if v == nil {
-		return nil
+// returned. resolveObject returns the first error recorded before it builds
+// anything more (checkNoted).
+func (r *resolver) noteComposed(v Val, base int, path string, at positioned) {
+	r.composedHeight(v, base, path, at)
+}
+
+// notePrior is noteComposed for v saved as a key's prior in place of
+// superseded. It keeps v's height, so the key's next prior, which usually
+// holds v, is checked without walking v again, and forgets superseded's.
+func (r *resolver) notePrior(v, superseded Val, base int, path string, at positioned) {
+	n, ok := r.composedHeight(v, base, path, at)
+	if !ok {
+		return
+	}
+	if superseded != nil && superseded != v {
+		r.composed.forget(superseded)
+	}
+	switch v.(type) {
+	case *ObjectVal, *ArrayVal, *concatPlaceholder:
+		r.composed.keep(v, n)
+	}
+}
+
+// composedHeight returns the height of v, or records the error and returns
+// ok=false when v is too deep, or when an error is already recorded.
+func (r *resolver) composedHeight(v Val, base int, path string, at positioned) (int, bool) {
+	if r.composedErr != nil {
+		return 0, false
 	}
 	if r.composed == nil {
 		r.composed = newHeights(false)
 	}
-	if r.composed.exceeds(v, stackBound-base) {
+	limit := stackBound - base
+	n, ok := r.composed.height(v, limit)
+	if !ok || n > limit {
 		line, col := at.Pos()
-		return errNestingTooDeep(path, line, col)
+		r.composedErr = errTooDeepToResolve(path, line, col)
+		return 0, false
 	}
-	return nil
+	return n, true
 }
+
+// checkNoted returns the first error noteComposed or notePrior recorded.
+func (r *resolver) checkNoted() error { return r.composedErr }
 
 // spliceCached returns a cached substitution result for use below r.depth
 // containers, or an error when it would sit deeper than stackBound. The
@@ -235,7 +327,7 @@ func (r *resolver) spliceCached(cached Val, key string, n *parser.SubstNode) (Va
 	room := stackBound - r.depth
 	h, ok := r.heights.height(cached, room)
 	if !ok || h > room {
-		return nil, errNestingTooDeep(key, n.Line(), n.Col())
+		return nil, errTooDeepToResolve(key, n.Line(), n.Col())
 	}
 	r.deepest = max(r.deepest, r.depth+h)
 	return cached, nil

@@ -1199,6 +1199,7 @@ func (c *Config) ResolveWith(source *Config, opts ResolveOptions) (*Config, erro
 		BaseDir:              c.parseBaseDir,
 		UseSystemEnvironment: opts.UseSystemEnvironment(),
 		AllowUnresolved:      opts.AllowUnresolved(),
+		DeferDepthCheck:      true, // checked below, on what the caller receives
 	})
 	if err != nil {
 		wrapped := wrapResolveError(err)
@@ -1210,6 +1211,13 @@ func (c *Config) ResolveWith(source *Config, opts ResolveOptions) (*Config, erro
 	// Filter recursively by receiver's pre-merge shape — keeps only paths that
 	// existed in the receiver, at any nesting depth.
 	filtered := filterByReceiverShape(res.Root, shape)
+	if err := res.CheckDepth(filtered); err != nil {
+		wrapped := wrapResolveError(err)
+		if re, ok := wrapped.(*ResolveError); ok && re.FilePath == "" {
+			re.OriginDescription = c.originDescription
+		}
+		return nil, wrapped
+	}
 	return &Config{
 		root:              filtered,
 		resolved:          !resolver.ContainsPlaceholders(filtered),
