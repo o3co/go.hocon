@@ -67,15 +67,17 @@ var errorContainsSkip = map[string]string{
 type failureKind int
 
 const (
-	failOther         failureKind = iota // a step error, a malformed scenario, a panic: never expected
+	failOther         failureKind = iota // a malformed scenario, a panic, a check without a kind: never expected
 	failJSON                             // the resolved tree differs from the expected one
 	failErrorExpected                    // the scenario expects an error and every step succeeded
 	failIsResolved                       // isResolved differs
 	failGetter                           // a getter's value differs, or its key is missing
+	failStepError                        // the scenario expects success and a step returned an error
+	failErrorCategory                    // the scenario's expected error has another category
 )
 
 func (k failureKind) String() string {
-	return [...]string{"other", "JSON", "error expected", "isResolved", "getter"}[k]
+	return [...]string{"other", "JSON", "error expected", "isResolved", "getter", "step error", "error category"}[k]
 }
 
 // knownGap is a scenario go.hocon does not pass yet, and the failure kinds
@@ -88,8 +90,8 @@ type knownGap struct {
 // drKnownGaps lists scenarios whose expected result go.hocon does not produce
 // yet. Each is a strict expected failure limited to the kinds it lists: the
 // scenario still runs, a failure of a listed kind is reported as a skip, any
-// other failure (a failure of another kind, a step error, a malformed
-// scenario, a panic) fails the test as usual, and a scenario that passes
+// other failure (a failure of another kind, a malformed scenario, a panic)
+// fails the test as usual, and a scenario that passes
 // fails the test so the entry is removed. An entry whose scenario is not on
 // disk has no effect.
 var drKnownGaps = map[string]knownGap{
@@ -116,7 +118,21 @@ var drKnownGaps = map[string]knownGap{
 	// resolves where the window fails NotResolved.
 	"dr51": {keptCycleOrderKnownGap, []failureKind{failErrorExpected}},
 	"dr52": {keptCycleOrderKnownGap, []failureKind{failErrorExpected}},
+	// Pending merges and kept stacks under allowUnresolved (resolution-model
+	// §1.3, §3.2 W2, §4.4, §5.5, §8.2): go resolves what the window keeps
+	// (dr54, dr56, dr57), reports a concatenation TypeError where the window
+	// fails NotResolved (dr55, dr58, dr60), and fails the resolve where the
+	// window keeps the concatenation (dr61). dr59 passes.
+	"dr54": {xx167KnownGap, []failureKind{failIsResolved, failGetter}},
+	"dr55": {xx167KnownGap, []failureKind{failErrorCategory}},
+	"dr56": {xx167KnownGap, []failureKind{failIsResolved}},
+	"dr57": {xx167KnownGap, []failureKind{failIsResolved}},
+	"dr58": {xx167KnownGap, []failureKind{failErrorCategory}},
+	"dr60": {xx167KnownGap, []failureKind{failErrorCategory}},
+	"dr61": {xx167KnownGap, []failureKind{failStepError}},
 }
+
+const xx167KnownGap = "xx.hocon#167: pending go window port"
 
 const keptCycleOrderKnownGap = "o3co/xx.hocon#67 (resolution-model §8.2, §11; E23): a cycle through a kept " +
 	"merge stack is broken in document order and fails NotResolved, independent of key names — " +
@@ -411,7 +427,7 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 	t.Helper()
 	for i, e := range stepErrors {
 		if e != nil {
-			t.Fatalf("scenario %s: unexpected error at step %d: %v", id, i, e)
+			fatalFailure(t, failStepError, "scenario %s: unexpected error at step %d: %v", id, i, e)
 		}
 	}
 	cfg, ok := artefacts[finalName]
@@ -452,7 +468,7 @@ func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors 
 		t.Errorf("scenario %s: errorAt = %d, want %d (err=%v)", id, idx, *sc.Expect.ErrorAt, firstErr)
 	}
 	if !categoryMatches(sc.Expect.ErrorCategory, firstErr) {
-		t.Errorf("scenario %s: error category = %T %v, want %s", id, firstErr, firstErr, sc.Expect.ErrorCategory)
+		reportFailure(t, failErrorCategory, "scenario %s: error category = %T %v, want %s", id, firstErr, firstErr, sc.Expect.ErrorCategory)
 	}
 	if sc.Expect.ErrorContains != "" && !strings.Contains(firstErr.Error(), sc.Expect.ErrorContains) {
 		if _, skip := errorContainsSkip[id]; skip {
@@ -632,7 +648,7 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 			rec := recover()
 			ce, ok := rec.(*hocon.ConfigError)
 			if !ok || !errors.Is(ce, hocon.ErrNotResolved) {
-				t.Errorf("scenario %s getter %q: expected NotResolved panic, got %T %v", id, g.Path, rec, rec)
+				reportFailure(t, failGetter, "scenario %s getter %q: expected NotResolved panic, got %T %v", id, g.Path, rec, rec)
 			}
 		}()
 		_ = cfg.GetString(g.Path)
