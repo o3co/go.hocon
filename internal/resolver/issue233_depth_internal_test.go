@@ -9,8 +9,12 @@
 package resolver
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/o3co/go.hocon/internal/parser"
 )
 
 // nestedArrayVal is n arrays around a scalar.
@@ -57,5 +61,53 @@ func TestIssue233_HeightsSharesWork(t *testing.T) {
 	}
 	if len(h.memo) != 200 {
 		t.Fatalf("memo has %d entries, want 200 (one per distinct container)", len(h.memo))
+	}
+}
+
+// Priors an include saves are forgotten by the depth memo once superseded.
+// Below the top level an include saves its prior in the object's slot only;
+// a later field supersedes both slots, and both must be forgotten (round 3
+// forgot only the resolver's, which kept each superseded merge result alive:
+// 572 MB peak instead of 6 MB). Here every save folds a self-reference, so
+// each prior is composed, holds objects (so its height is kept only until
+// it is superseded), and the memo must hold the live ones only.
+// Checked on the live resolver, since its memo goes with it.
+func TestIssue233_SupersededIncludePriorsAreNotKept(t *testing.T) {
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("x {\n")
+	for i := 0; i < 1000; i++ {
+		b.WriteString("k = { v = ${?x.k} }\ninclude \"f.conf\"\n")
+	}
+	b.WriteString("}\n")
+	if err := os.WriteFile(filepath.Join(dir, "f.conf"), []byte("k = { v = ${?k} }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ast, err := parser.Parse(b.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := make([]string, 0, 8)
+	r := &resolver{
+		opts:          Options{BaseDir: dir},
+		resolving:     make(map[string]bool),
+		resolvedCache: make(map[string]Val),
+		priorValues:   make(map[string]Val),
+		includeStack:  &stack,
+	}
+	if _, err := r.resolveObject(ast, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r.composed == nil {
+		t.Fatal("no composed value was checked")
+	}
+	kept := 0
+	for _, e := range r.composed.memo {
+		if !e.permanent {
+			kept++
+		}
+	}
+	if kept > 10 {
+		t.Fatalf("the memo keeps %d prior heights after 2,000 superseded priors", kept)
 	}
 }
