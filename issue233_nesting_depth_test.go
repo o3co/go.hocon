@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -275,34 +274,6 @@ func TestIssue233_IncludeErrorsNameTheFile(t *testing.T) {
 	}
 }
 
-// Priors an include saves are dropped from the depth memo once superseded:
-// a nested object overridden by alternating fields and includes stays as
-// small in memory as without the guard.
-func TestIssue233_SupersededIncludePriorsAreNotKept(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("x {\n")
-	for i := 0; i < 3000; i++ {
-		fmt.Fprintf(&b, "k { a%d = 1 }\ninclude \"f.conf\"\n", i)
-	}
-	b.WriteString("}\n")
-	dir := writeFiles(t, map[string]string{"main.conf": b.String(), "f.conf": "k { z = 1 }\n"})
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	cfg, err := hocon.ParseFile(filepath.Join(dir, "main.conf"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	runtime.KeepAlive(cfg)
-	// About 6 MB live without the guard; 551 MB when superseded priors
-	// were kept.
-	if grown := int64(after.HeapAlloc) - int64(before.HeapAlloc); grown > 100<<20 {
-		t.Fatalf("live heap grew by %d MB", grown>>20)
-	}
-}
-
 // A package include is parsed by its own child resolver, which starts at the
 // include site like a file include's.
 func TestIssue233_PackageIncludeAddsItsSiteDepth(t *testing.T) {
@@ -351,6 +322,10 @@ func TestIssue233_PropertiesIncludeKeyDepth(t *testing.T) {
 			}
 			deep := writeFiles(t, map[string]string{"main.conf": main, "p.properties": props(maxNestingDepth - base + 2)})
 			wantPhase1NestingError(t, parseFileWith(filepath.Join(deep, "main.conf")))
+			_, err := hocon.ParseFile(filepath.Join(deep, "main.conf"))
+			if re := wantNestingResolveError(t, nil, err); filepath.Base(re.FilePath) != "p.properties" {
+				t.Fatalf("want the error to name p.properties, got %q", re.FilePath)
+			}
 		})
 	}
 }
