@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — deep nesting ended the process ([#233](https://github.com/o3co/go.hocon/issues/233))
+
+- **A value nested more than 5,000 levels deep fails with an error instead
+  of crashing.** go had no nesting limit. About 860,000 nested arrays
+  exhausted Go's 1 GB goroutine stack, which the runtime reports as
+  `fatal error: stack overflow`: the process exits, and `recover` cannot
+  catch it. Depth counts objects and arrays from the root object, and each
+  segment of a key path (`a.b.c`) counts as a level.
+  - A document nested deeper is a `*ParseError`.
+  - A value that includes, substitutions or repeated self-referential
+    assignments (`a = [${?a}]` written over and over) would nest deeper is a
+    `*ResolveError`.
+  - `FromMap` returns an error for maps and slices nested deeper. That
+    includes a map that contains itself, which used to recurse until the
+    process died.
+
+  The limit is fixed. Lightbend 1.4.10 loads about 3,300 nested objects and
+  4,200 nested arrays, so every config it loads still loads, except a key
+  path of 5,001 to about 9,750 segments, which Lightbend parses but cannot
+  render (its render overflows at about 4,370). Substitution chains
+  (`b = ${a}`, `c = ${b}`, …) are not nesting and are not limited. The
+  limit also covers the value a key holds before it is overridden, so
+  `a = [${?a}]` written 5,001 times is an error even when a later `a = 1`
+  replaces it. A differential against 1.14.3 on 157,685 generated and corpus
+  inputs found 6 that read differently, each nested 8,000 levels or more;
+  no other input changed result.
+
 ## [1.14.3] - 2026-11-28
 
 **Patch.** A substitution cycle written twice (`a = ${?b}` / `b = ${?a}`,

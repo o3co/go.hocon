@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/o3co/go.hocon/internal/parser"
 	"github.com/o3co/go.hocon/internal/resolver"
 )
 
@@ -27,9 +28,11 @@ import (
 //
 // FromMap input is never parsed for substitutions, so the result is always
 // resolved and never yields ErrNotResolved. A value that cannot be coerced
-// returns an error naming its path.
+// returns an error naming its path. Maps and slices nested more than 5,000
+// deep (go.hocon#233), including a map that contains itself, return an
+// error.
 func FromMap(values map[string]any, originDescription string) (*Config, error) {
-	obj, err := coerceMap(values)
+	obj, err := coerceMap(values, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +52,13 @@ func Empty(originDescription string) *Config {
 	}
 }
 
-func coerceMap(in map[string]any) (*resolver.ObjectVal, error) {
+// errFromMapTooDeep is returned for input nested deeper than
+// parser.MaxNestingDepth. It is passed up unwrapped: wrapping it once per
+// level would build an O(depth²) message.
+var errFromMapTooDeep = fmt.Errorf("FromMap: nesting too deep: more than %d levels of maps and slices (go.hocon#233)", parser.MaxNestingDepth)
+
+// coerceMap converts in, a map at nesting depth depth (the root is 0).
+func coerceMap(in map[string]any, depth int) (*resolver.ObjectVal, error) {
 	obj := resolver.NewObjectVal()
 	// Sorted key iteration so cross-impl JSON output is stable.
 	keys := make([]string, 0, len(in))
@@ -58,7 +67,10 @@ func coerceMap(in map[string]any) (*resolver.ObjectVal, error) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		v, err := coerceValue(in[k])
+		v, err := coerceValue(in[k], depth)
+		if err == errFromMapTooDeep {
+			return nil, err
+		}
 		if err != nil {
 			return nil, fmt.Errorf("FromMap: key %q: %w", k, err)
 		}
@@ -67,7 +79,8 @@ func coerceMap(in map[string]any) (*resolver.ObjectVal, error) {
 	return obj, nil
 }
 
-func coerceValue(v any) (resolver.Val, error) {
+// coerceValue converts v, a value inside a container at nesting depth depth.
+func coerceValue(v any, depth int) (resolver.Val, error) {
 	if v == nil {
 		return &resolver.ScalarVal{Raw: "null", Type: resolver.ScalarNull}, nil
 	}
@@ -105,9 +118,15 @@ func coerceValue(v any) (resolver.Val, error) {
 	case float64:
 		return floatToVal(x)
 	case []any:
+		if depth+1 > parser.MaxNestingDepth {
+			return nil, errFromMapTooDeep
+		}
 		arr := &resolver.ArrayVal{}
 		for i, e := range x {
-			ev, err := coerceValue(e)
+			ev, err := coerceValue(e, depth+1)
+			if err == errFromMapTooDeep {
+				return nil, err
+			}
 			if err != nil {
 				return nil, fmt.Errorf("element[%d]: %w", i, err)
 			}
@@ -115,7 +134,10 @@ func coerceValue(v any) (resolver.Val, error) {
 		}
 		return arr, nil
 	case map[string]any:
-		return coerceMap(x)
+		if depth+1 > parser.MaxNestingDepth {
+			return nil, errFromMapTooDeep
+		}
+		return coerceMap(x, depth+1)
 	}
 	return nil, fmt.Errorf("unsupported value type %T", v)
 }
