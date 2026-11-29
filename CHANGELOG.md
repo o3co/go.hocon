@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.4] - 2026-11-30
+
+**Patch.** A value nested more than 5,000 levels deep now fails with a
+`*ParseError` or `*ResolveError` instead of ending the process with a stack
+overflow (#233; `FromMap` returns an error). About 860,000 nested arrays used
+to exhaust the goroutine stack, which `recover` cannot catch. Every config
+nested 5,000 levels or less reads as before, with two documented exceptions
+that Lightbend cannot load either (key paths of 5,002–9,751 segments, and
+values composed by overriding that nest past 100,000 levels). A differential
+against 1.14.3 on 157,685 inputs changed only 6, each nested 8,000 levels or
+more. No API is added. The adapters module is unchanged and stays at
+`adapters/v1.14.0`.
+
 ### Fixed — deep nesting ended the process ([#233](https://github.com/o3co/go.hocon/issues/233))
 
 - **A value nested more than 5,000 levels deep fails with an error instead
@@ -1364,7 +1377,8 @@ A subset of these fixes change observable runtime behavior. The most likely user
 - README in English and Japanese.
 - Apache 2.0 LICENSE.
 
-[Unreleased]: https://github.com/o3co/go.hocon/compare/v1.14.3...HEAD
+[Unreleased]: https://github.com/o3co/go.hocon/compare/v1.14.4...HEAD
+[1.14.4]: https://github.com/o3co/go.hocon/compare/v1.14.3...v1.14.4
 [1.14.3]: https://github.com/o3co/go.hocon/compare/v1.14.2...v1.14.3
 [1.14.2]: https://github.com/o3co/go.hocon/compare/v1.14.1...v1.14.2
 [1.14.1]: https://github.com/o3co/go.hocon/compare/v1.14.0...v1.14.1
