@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/o3co/go.hocon/internal/yamlscenario"
 )
 
 // zz01 stands for a fixture of an open xx.hocon PR: go reads a = 1, the
@@ -156,6 +158,7 @@ expect:
 		"string expectArray":       strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: ["x"] }`, 1),
 		"second document":          passing + "---\nbogus: 1\n",
 		"null expectArray element": strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: [1, null] }`, 1),
+		"quoted tagged expectInt":  strings.Replace(passing, "expectInt: 1 }", `expectInt: !!int "1" }`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := recordScenario(t, "mut", writeScenario(t, dir, "mut.yaml", mutated), nil)
@@ -163,5 +166,16 @@ expect:
 				t.Fatalf("failures = %v, want one decode failure", rec.failures)
 			}
 		})
+	}
+}
+
+// An integer reached through an alias is still an integer.
+func TestDeferredResolutionIntAlias(t *testing.T) {
+	sc, err := yamlscenario.Decode([]byte("description: x\nexpect:\n  outcome: success\n  getter:\n    - { path: a, expectInt: &one 1 }\n    - { path: b, expectArray: [*one, 2] }\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sc.Expect.Getter[1].ExpectArray; len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("expectArray = %v, want [1 2]", got)
 	}
 }

@@ -41,12 +41,17 @@ func Decode(data []byte) (Scenario, error) {
 }
 
 // Int is an integer written as a YAML integer. yaml.v3 would truncate 1.9
-// into an int64; Int rejects anything but an !!int.
+// into an int64; Int rejects anything but a plain (unquoted) !!int, reached
+// directly or through an alias.
 type Int int64
 
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (i *Int) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
+	for node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	quoted := node.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" || quoted {
 		return fmt.Errorf("line %d: want an integer, got %s %q", node.Line, node.Tag, node.Value)
 	}
 	var v int64
