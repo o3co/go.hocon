@@ -62,16 +62,69 @@ var errorContainsSkip = map[string]string{
 	//  divergence surfaces in new fixtures)
 }
 
-// drKnownGaps lists scenarios whose expected tree go.hocon does not produce
-// yet. Each is a strict expected failure limited to the JSON comparison: the
-// scenario still runs, a JSON mismatch is reported as a skip, any other
-// failure (a step error, isResolved, a getter, a malformed scenario) fails the
-// test as usual, and a scenario that passes fails the test so the entry is
-// removed. An entry whose scenario is not on disk has no effect.
-var drKnownGaps = map[string]string{
-	"dr31": xx139KnownGap,
-	"dr32": xx139KnownGap,
+// failureKind classifies a scenario failure, so a known gap can pin which
+// failures it expects.
+type failureKind int
+
+const (
+	failOther         failureKind = iota // a step error, a malformed scenario, a panic: never expected
+	failJSON                             // the resolved tree differs from the expected one
+	failErrorExpected                    // the scenario expects an error and every step succeeded
+	failIsResolved                       // isResolved differs
+	failGetter                           // a getter's value differs, or its key is missing
+)
+
+func (k failureKind) String() string {
+	return [...]string{"other", "JSON", "error expected", "isResolved", "getter"}[k]
 }
+
+// knownGap is a scenario go.hocon does not pass yet, and the failure kinds
+// it is expected to fail with.
+type knownGap struct {
+	reason string
+	kinds  []failureKind
+}
+
+// drKnownGaps lists scenarios whose expected result go.hocon does not produce
+// yet. Each is a strict expected failure limited to the kinds it lists: the
+// scenario still runs, a failure of a listed kind is reported as a skip, any
+// other failure (a failure of another kind, a step error, a malformed
+// scenario, a panic) fails the test as usual, and a scenario that passes
+// fails the test so the entry is removed. An entry whose scenario is not on
+// disk has no effect.
+var drKnownGaps = map[string]knownGap{
+	"dr31": {xx139KnownGap, []failureKind{failJSON}},
+	"dr32": {xx139KnownGap, []failureKind{failJSON}},
+	// Kept merge stacks (resolution-model §3.4 / J7, §8.2): a lookup through
+	// a stack that keeps an unresolved entry. Reader first or last, the key
+	// present, absent, raw, aliased, copied or in a list; go resolves where
+	// the window fails NotResolved, and misses the key dr40 finds.
+	"dr36": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr37": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr38": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr39": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr40": {keptStackKnownGap, []failureKind{failIsResolved, failGetter}},
+	"dr41": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr42": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr43": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr44": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr45": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr46": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr47": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	"dr48": {keptStackKnownGap, []failureKind{failErrorExpected}},
+	// A cycle through a kept stack, broken in document order (E23); go
+	// resolves where the window fails NotResolved.
+	"dr51": {keptCycleOrderKnownGap, []failureKind{failErrorExpected}},
+	"dr52": {keptCycleOrderKnownGap, []failureKind{failErrorExpected}},
+}
+
+const keptCycleOrderKnownGap = "o3co/xx.hocon#67 (resolution-model §8.2, §11; E23): a cycle through a kept " +
+	"merge stack is broken in document order and fails NotResolved, independent of key names — " +
+	"implemented by the resolution layer (o3co/xx.hocon#67 window); py: o3co/py.hocon#79"
+
+const keptStackKnownGap = "o3co/xx.hocon#146 (resolution-model §3.4, J7, §8.2): a lookup through a kept " +
+	"merge stack walks its entries from the top and stops at a value that ignores fallbacks, or fails " +
+	"NotResolved at a kept unresolved entry — implemented by the resolution layer (o3co/xx.hocon#67 window)"
 
 const xx139KnownGap = "o3co/xx.hocon#139 (resolution-model §8.3): a cycle of optionals across a " +
 	"nested withFallback nests both fields instead of keeping the nested value in the receiver's " +
@@ -91,8 +144,8 @@ func TestDeferredResolutionFixtures(t *testing.T) {
 			t.Run(id, func(t *testing.T) { t.Skip(reason) })
 			continue
 		}
-		if reason, gap := drKnownGaps[id]; gap {
-			t.Run(id, func(t *testing.T) { runKnownGap(t, id, filepath.Join(drYAMLDir, e.Name()), reason) })
+		if gap, ok := drKnownGaps[id]; ok {
+			t.Run(id, func(t *testing.T) { runKnownGap(t, id, filepath.Join(drYAMLDir, e.Name()), gap) })
 			continue
 		}
 		t.Run(id, func(t *testing.T) { runScenario(t, id, filepath.Join(drYAMLDir, e.Name())) })
@@ -122,7 +175,8 @@ type scenarioT interface {
 // runKnownGap reports them on the real t afterwards.
 type gapRecorder struct {
 	t          *testing.T
-	mismatches []string // JSON mismatches: the expected failure
+	expected   []failureKind
+	mismatches []string // failures of an expected kind
 	failures   []string // anything else: still a real failure
 }
 
@@ -141,27 +195,48 @@ func (r *gapRecorder) Fatalf(format string, args ...any) {
 
 func (r *gapRecorder) Logf(format string, args ...any) { r.t.Logf(format, args...) }
 
-// reportJSONMismatch reports a resolved tree that differs from the expected
-// one. For a known gap this is the expected failure; on *testing.T it is an
-// ordinary t.Errorf.
-func reportJSONMismatch(t scenarioT, format string, args ...any) {
+// reportFailure reports a failure of kind. For a known gap that lists the
+// kind, it is the expected failure; anything else is an ordinary t.Errorf.
+func reportFailure(t scenarioT, kind failureKind, format string, args ...any) {
 	t.Helper()
 	if rec, ok := t.(*gapRecorder); ok {
-		rec.mismatches = append(rec.mismatches, fmt.Sprintf(format, args...))
+		for _, k := range rec.expected {
+			if k == kind {
+				rec.mismatches = append(rec.mismatches, kind.String()+": "+fmt.Sprintf(format, args...))
+				return
+			}
+		}
+		rec.failures = append(rec.failures, kind.String()+" (not expected for this gap): "+fmt.Sprintf(format, args...))
 		return
 	}
 	t.Errorf(format, args...)
 }
 
-// runKnownGap runs a drKnownGaps scenario and requires it to fail on the JSON
-// comparison only. A panic inside the scenario goroutine still aborts the test
-// binary, as it would on the test goroutine.
-func runKnownGap(t *testing.T, id, yamlPath, reason string) {
+// fatalFailure is reportFailure, then stops the scenario as t.Fatalf would.
+func fatalFailure(t scenarioT, kind failureKind, format string, args ...any) {
 	t.Helper()
-	rec := &gapRecorder{t: t}
+	if rec, ok := t.(*gapRecorder); ok {
+		reportFailure(rec, kind, format, args...)
+		runtime.Goexit()
+	}
+	t.Fatalf(format, args...)
+}
+
+// runKnownGap runs a drKnownGaps scenario and requires it to fail with the
+// gap's kinds only. A panic in the scenario is recorded as a failure of no
+// expected kind, so it fails the test without aborting the test binary.
+func runKnownGap(t *testing.T, id, yamlPath string, gap knownGap) {
+	t.Helper()
+	reason := gap.reason
+	rec := &gapRecorder{t: t, expected: gap.kinds}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer func() {
+			if p := recover(); p != nil {
+				rec.failures = append(rec.failures, fmt.Sprintf("panic: %v", p))
+			}
+		}()
 		runScenario(rec, id, yamlPath)
 	}()
 	<-done
@@ -344,7 +419,7 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 		t.Fatalf("scenario %s: final artefact %q not found", id, finalName)
 	}
 	if sc.Expect.IsResolved != nil && cfg.IsResolved() != *sc.Expect.IsResolved {
-		t.Errorf("scenario %s: isResolved = %v, want %v", id, cfg.IsResolved(), *sc.Expect.IsResolved)
+		reportFailure(t, failIsResolved, "scenario %s: isResolved = %v, want %v", id, cfg.IsResolved(), *sc.Expect.IsResolved)
 	}
 	if sc.Expect.JSON != "" && cfg.IsResolved() {
 		expectedJSON, err := loadExpectedJSON(id)
@@ -371,7 +446,7 @@ func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors 
 		}
 	}
 	if firstErr == nil {
-		t.Fatalf("scenario %s: expected error (category=%s) but all steps succeeded", id, sc.Expect.ErrorCategory)
+		fatalFailure(t, failErrorExpected, "scenario %s: expected error (category=%s) but all steps succeeded", id, sc.Expect.ErrorCategory)
 	}
 	if sc.Expect.ErrorAt != nil && idx != *sc.Expect.ErrorAt {
 		t.Errorf("scenario %s: errorAt = %d, want %d (err=%v)", id, idx, *sc.Expect.ErrorAt, firstErr)
@@ -444,7 +519,7 @@ func compareJSON(t scenarioT, id string, expectedRaw []byte, cfg *hocon.Config) 
 		return
 	}
 	if !drJSONEqual(expectedRaw, []byte(actualStr)) {
-		reportJSONMismatch(t, "scenario %s: JSON mismatch\n want: %s\n got:  %s", id, string(expectedRaw), actualStr)
+		reportFailure(t, failJSON, "scenario %s: JSON mismatch\n want: %s\n got:  %s", id, string(expectedRaw), actualStr)
 	}
 }
 
@@ -458,7 +533,7 @@ func compareJSONString(t scenarioT, id, expected string, cfg *hocon.Config) {
 		return
 	}
 	if !drJSONEqual([]byte(expected), []byte(actual)) {
-		reportJSONMismatch(t, "scenario %s: in-YAML JSON mismatch\n want: %s\n got:  %s", id, expected, actual)
+		reportFailure(t, failJSON, "scenario %s: in-YAML JSON mismatch\n want: %s\n got:  %s", id, expected, actual)
 	}
 }
 
@@ -534,23 +609,29 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 		_ = cfg.GetString(g.Path)
 		return
 	}
+	// The E variants: a missing key or a wrong type is a getter failure, not
+	// a panic that would end the scenario.
 	switch {
 	case g.ExpectString != nil:
-		if got := cfg.GetString(g.Path); got != *g.ExpectString {
-			t.Errorf("scenario %s getter %q: got %q want %q", id, g.Path, got, *g.ExpectString)
+		if got, err := cfg.GetStringE(g.Path); err != nil || got != *g.ExpectString {
+			reportFailure(t, failGetter, "scenario %s getter %q: got %q (%v) want %q", id, g.Path, got, err, *g.ExpectString)
 		}
 	case g.ExpectInt != nil:
-		if got := cfg.GetInt64(g.Path); got != *g.ExpectInt {
-			t.Errorf("scenario %s getter %q: got %d want %d", id, g.Path, got, *g.ExpectInt)
+		if got, err := cfg.GetInt64E(g.Path); err != nil || got != *g.ExpectInt {
+			reportFailure(t, failGetter, "scenario %s getter %q: got %d (%v) want %d", id, g.Path, got, err, *g.ExpectInt)
 		}
 	case g.ExpectBool != nil:
-		if got := cfg.GetBool(g.Path); got != *g.ExpectBool {
-			t.Errorf("scenario %s getter %q: got %v want %v", id, g.Path, got, *g.ExpectBool)
+		if got, err := cfg.GetBoolE(g.Path); err != nil || got != *g.ExpectBool {
+			reportFailure(t, failGetter, "scenario %s getter %q: got %v (%v) want %v", id, g.Path, got, err, *g.ExpectBool)
 		}
 	case g.ExpectArray != nil:
-		actual := cfg.GetIntSlice(g.Path)
+		actual, err := cfg.GetIntSliceE(g.Path)
+		if err != nil {
+			reportFailure(t, failGetter, "scenario %s getter %q: %v", id, g.Path, err)
+			return
+		}
 		if len(actual) != len(g.ExpectArray) {
-			t.Errorf("scenario %s getter %q: len(actual)=%d want %d", id, g.Path, len(actual), len(g.ExpectArray))
+			reportFailure(t, failGetter, "scenario %s getter %q: len(actual)=%d want %d", id, g.Path, len(actual), len(g.ExpectArray))
 			return
 		}
 		for i, ev := range g.ExpectArray {
@@ -559,7 +640,7 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 				continue
 			}
 			if int64(actual[i]) != expectedInt {
-				t.Errorf("scenario %s getter %q[%d]: got %d want %d", id, g.Path, i, actual[i], expectedInt)
+				reportFailure(t, failGetter, "scenario %s getter %q[%d]: got %d want %d", id, g.Path, i, actual[i], expectedInt)
 			}
 		}
 	}
