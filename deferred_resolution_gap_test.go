@@ -150,16 +150,20 @@ expect:
 		t.Fatalf("the unmutated scenario fails: %v", rec.failures)
 	}
 	for name, mutated := range map[string]string{
-		"getter key":               strings.Replace(passing, "expectInt: 1 }", "expectInt: 1, expectBool: true }", 1),
-		"expect key":               strings.Replace(passing, "isResolved: true", "isResolved: true\n  expectBogus: 1", 1),
-		"top key":                  strings.Replace(passing, "description:", "bogus: 1\ndescription:", 1),
-		"step key":                 strings.Replace(passing, "as: r0 }", "as: r0, bogus: 1 }", 1),
-		"float expectInt":          strings.Replace(passing, "expectInt: 1 }", "expectInt: 1.9 }", 1),
-		"string expectArray":       strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: ["x"] }`, 1),
-		"second document":          passing + "---\nbogus: 1\n",
-		"null expectArray element": strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: [1, null] }`, 1),
-		"quoted tagged expectInt":  strings.Replace(passing, "expectInt: 1 }", `expectInt: !!int "1" }`, 1),
-		"block tagged expectInt":   strings.Replace(passing, `    - { path: "a", expectInt: 1 }`, "    - path: a\n      expectInt: !!int |-\n        1", 1),
+		"getter key":                          strings.Replace(passing, "expectInt: 1 }", "expectInt: 1, expectBool: true }", 1),
+		"expect key":                          strings.Replace(passing, "isResolved: true", "isResolved: true\n  expectBogus: 1", 1),
+		"top key":                             strings.Replace(passing, "description:", "bogus: 1\ndescription:", 1),
+		"step key":                            strings.Replace(passing, "as: r0 }", "as: r0, bogus: 1 }", 1),
+		"float expectInt":                     strings.Replace(passing, "expectInt: 1 }", "expectInt: 1.9 }", 1),
+		"string expectArray":                  strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: ["x"] }`, 1),
+		"second document":                     passing + "---\nbogus: 1\n",
+		"null expectArray element":            strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: [1, null] }`, 1),
+		"quoted tagged expectInt":             strings.Replace(passing, "expectInt: 1 }", `expectInt: !!int "1" }`, 1),
+		"null expectInt next to expectString": strings.Replace(passing, "expectInt: 1 }", "expectInt: 1 }\n    - { path: \"a\", expectString: \"1\", expectInt: null }", 1),
+		"null expect key":                     strings.Replace(passing, "isResolved: true", "isResolved: true\n  errorAt: ~", 1),
+		"overflowing tagged int":              strings.Replace(passing, "expectInt: 1 }", "expectInt: !!int 99999999999999999999 }", 1),
+		"scalar expectArray":                  strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: 1 }`, 1),
+		"block tagged expectInt":              strings.Replace(passing, `    - { path: "a", expectInt: 1 }`, "    - path: a\n      expectInt: !!int |-\n        1", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := recordScenario(t, "mut", writeScenario(t, dir, "mut.yaml", mutated), nil)
@@ -178,5 +182,25 @@ func TestDeferredResolutionIntAlias(t *testing.T) {
 	}
 	if got := sc.Expect.Getter[1].ExpectArray; len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Fatalf("expectArray = %v, want [1 2]", got)
+	}
+}
+
+// Decode on documents without the usual shape: an error where the scenario
+// cannot be read, never a panic.
+func TestDeferredResolutionDecodeShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc string
+		wantErr   bool
+	}{
+		{"empty document", "", true},
+		{"YAML syntax error", "a: [", true},
+		{"no expect", "description: x\n", false},
+		{"expect is a scalar", "expect: 1\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := yamlscenario.Decode([]byte(tc.doc)); (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error: %v", err, tc.wantErr)
+			}
+		})
 	}
 }

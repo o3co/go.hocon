@@ -26,7 +26,18 @@ import (
 // Decode reads a scenario document and rejects any key the schema does not
 // define, at every level (xx.hocon fixture-conventions, "Unknown keys"): a key
 // a runner skips would pass without being checked.
+//
+// It also rejects an expect: key, or a getter key, whose value is null: yaml.v3
+// leaves the field unset for a null without calling its unmarshaler, so the
+// key would be present and unchecked.
 func Decode(data []byte) (Scenario, error) {
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return Scenario{}, fmt.Errorf("yamlscenario: %w", err)
+	}
+	if err := rejectNullExpectations(&root); err != nil {
+		return Scenario{}, fmt.Errorf("yamlscenario: %w", err)
+	}
 	var sc Scenario
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -40,6 +51,63 @@ func Decode(data []byte) (Scenario, error) {
 	return sc, nil
 }
 
+// rejectNullExpectations fails on a null value directly under expect:, or
+// directly in a getter entry (a null inside expectObject is a value).
+func rejectNullExpectations(root *yaml.Node) error {
+	if len(root.Content) == 0 {
+		return nil
+	}
+	expect := mappingValue(root.Content[0], "expect")
+	if expect == nil {
+		return nil
+	}
+	if err := rejectNullValues(expect); err != nil {
+		return err
+	}
+	if getter := mappingValue(expect, "getter"); getter != nil && getter.Kind == yaml.SequenceNode {
+		for _, entry := range getter.Content {
+			if err := rejectNullValues(deref(entry)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// mappingValue is the value of key in mapping m, or nil.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	m = deref(m)
+	if m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return deref(m.Content[i+1])
+		}
+	}
+	return nil
+}
+
+// rejectNullValues fails on a key of mapping m whose value is null.
+func rejectNullValues(m *yaml.Node) error {
+	if m.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if v := deref(m.Content[i+1]); v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null" {
+			return fmt.Errorf("line %d: %s is null", m.Content[i].Line, m.Content[i].Value)
+		}
+	}
+	return nil
+}
+
+func deref(n *yaml.Node) *yaml.Node {
+	for n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
+}
+
 // Int is an integer written as a YAML integer. yaml.v3 would truncate 1.9
 // into an int64; Int rejects anything but a plain !!int scalar (not quoted,
 // not a block scalar), reached directly or through an alias.
@@ -48,9 +116,7 @@ type Int int64
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (i *Int) UnmarshalYAML(node *yaml.Node) error {
 	line := node.Line
-	for node.Kind == yaml.AliasNode {
-		node = node.Alias
-	}
+	node = deref(node)
 	notPlain := node.Style&^yaml.TaggedStyle != 0
 	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" || notPlain {
 		return fmt.Errorf("line %d: want an integer, got %s %q", line, node.Tag, node.Value)
