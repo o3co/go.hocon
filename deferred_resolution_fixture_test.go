@@ -598,6 +598,35 @@ func drJSONDeepEqual(a, b any) bool {
 
 func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterAssert) {
 	t.Helper()
+	// A getter assertion sets exactly one expectation; one this runner does
+	// not know would otherwise pass without calling a getter.
+	set := 0
+	for _, isSet := range []bool{g.ExpectString != nil, g.ExpectInt != nil, g.ExpectBool != nil,
+		g.ExpectObject != nil, g.ExpectArray != nil, g.ExpectError != ""} {
+		if isSet {
+			set++
+		}
+	}
+	if set != 1 {
+		reportFailure(t, failOther, "scenario %s getter %q: want exactly one expectation, got %d", id, g.Path, set)
+		return
+	}
+	switch g.ExpectError {
+	case "", "NotResolved":
+	case "TypeError":
+		// The string getter raises WrongType on a value of another type,
+		// resolved or not (Lightbend's ConfigException.WrongType): a type
+		// mismatch, not a missing key, a null or NotResolved.
+		_, err := cfg.GetStringE(g.Path)
+		var ce *hocon.ConfigError
+		if !errors.As(err, &ce) || errors.Is(err, hocon.ErrNotResolved) || !strings.HasPrefix(ce.Message, "expected ") {
+			reportFailure(t, failGetter, "scenario %s getter %q: want a type error (WrongType), got %v", id, g.Path, err)
+		}
+		return
+	default:
+		reportFailure(t, failOther, "scenario %s getter %q: unknown expectError %q", id, g.Path, g.ExpectError)
+		return
+	}
 	if g.ExpectError == "NotResolved" {
 		defer func() {
 			rec := recover()
@@ -623,6 +652,27 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 	case g.ExpectBool != nil:
 		if got, err := cfg.GetBoolE(g.Path); err != nil || got != *g.ExpectBool {
 			reportFailure(t, failGetter, "scenario %s getter %q: got %v (%v) want %v", id, g.Path, got, err, *g.ExpectBool)
+		}
+	case g.ExpectObject != nil:
+		sub, err := cfg.GetConfigE(g.Path)
+		if err != nil {
+			reportFailure(t, failGetter, "scenario %s getter %q: %v", id, g.Path, err)
+			return
+		}
+		got, err := sub.RenderJSONForTest()
+		if err != nil {
+			reportFailure(t, failGetter, "scenario %s getter %q: %v", id, g.Path, err)
+			return
+		}
+		var gotV any
+		if err := json.Unmarshal([]byte(got), &gotV); err != nil {
+			reportFailure(t, failOther, "scenario %s getter %q: rendered JSON is not valid: %v", id, g.Path, err)
+			return
+		}
+		// jsonEqual keeps types and key presence (drJSONDeepEqual compares
+		// scalars as strings and treats a missing key as null).
+		if !jsonEqual(g.ExpectObject, gotV) {
+			reportFailure(t, failGetter, "scenario %s getter %q: got %s want %v", id, g.Path, got, g.ExpectObject)
 		}
 	case g.ExpectArray != nil:
 		actual, err := cfg.GetIntSliceE(g.Path)
