@@ -52,10 +52,15 @@ func Decode(data []byte) (Scenario, error) {
 }
 
 // rejectNullExpectations fails on a null value directly under expect:, or
-// directly in a getter entry (a null inside expectObject is a value).
+// directly in a getter entry (a null inside expectObject is a value), and on
+// a null getter entry. It also fails on a merge key (<<) anywhere, since a
+// merge could bring in a null this check does not see.
 func rejectNullExpectations(root *yaml.Node) error {
 	if len(root.Content) == 0 {
 		return nil
+	}
+	if err := rejectMergeKeys(root); err != nil {
+		return err
 	}
 	expect := mappingValue(root.Content[0], "expect")
 	if expect == nil {
@@ -66,7 +71,9 @@ func rejectNullExpectations(root *yaml.Node) error {
 	}
 	if getter := mappingValue(expect, "getter"); getter != nil && getter.Kind == yaml.SequenceNode {
 		for _, entry := range getter.Content {
-			if err := rejectNullValues(deref(entry)); err != nil {
+			if e := deref(entry); isNull(e) {
+				return fmt.Errorf("line %d: a getter entry is null", entry.Line)
+			} else if err := rejectNullValues(e); err != nil {
 				return err
 			}
 		}
@@ -81,7 +88,7 @@ func mappingValue(m *yaml.Node, key string) *yaml.Node {
 		return nil
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
+		if deref(m.Content[i]).Value == key {
 			return deref(m.Content[i+1])
 		}
 	}
@@ -94,12 +101,31 @@ func rejectNullValues(m *yaml.Node) error {
 		return nil
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if v := deref(m.Content[i+1]); v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null" {
-			return fmt.Errorf("line %d: %s is null", m.Content[i].Line, m.Content[i].Value)
+		if isNull(deref(m.Content[i+1])) {
+			return fmt.Errorf("line %d: %s is null", m.Content[i].Line, deref(m.Content[i]).Value)
 		}
 	}
 	return nil
 }
+
+// rejectMergeKeys fails on a merge key (<<) in any mapping under n.
+func rejectMergeKeys(n *yaml.Node) error {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].ShortTag() == "!!merge" {
+				return fmt.Errorf("line %d: merge keys (<<) are not supported", n.Content[i].Line)
+			}
+		}
+	}
+	for _, c := range n.Content {
+		if err := rejectMergeKeys(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isNull(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null" }
 
 func deref(n *yaml.Node) *yaml.Node {
 	for n.Kind == yaml.AliasNode {
