@@ -1,0 +1,45 @@
+# dr50 — a cycle through a kept stack is broken in document order (stack written first)
+#
+# Under allowUnresolved, `b` is a kept merge stack: `b.y = 1` on top of the kept
+# concatenation `{y = ${a.y}} ${__HOCON_DR_ABSENT__}`. `a` is the kept concatenation
+# `${__HOCON_DR_ABSENT__} ${?b.x}`. `b`'s lower entry reads `a.y`, and `a` reads
+# `b.x`: a cycle (py.hocon#79).
+#
+# Root fields are resolved in document order (resolution-model §3.1), and E23 decides
+# where a cycle breaks by that order (resolution-model §3.1, E23 document order: document order is significant). Here `b`
+# is written first: resolving `b` reaches `a`, whose `${?b.x}` re-enters `b` and is
+# dropped (§6.2 case (b)). The memoized `a` keeps only `${__HOCON_DR_ABSENT__}`, and the
+# document loads with `a` and `b` kept. dr51 is the same document with `a` written first
+# (NotResolved); dr52 is dr51 with the keys renamed (b → q, a → c) and gives the same
+# result as dr51: the result depends on line order, never on key names (resolution-model §11).
+#
+# Lightbend 1.4.10 is order-stable here but key-name-dependent: with these names it fails
+# with "${a.y} was part of a cycle" in both line orders; with b → q, a → c it gives
+# NotResolved q.x in both. We choose key-name independence, so Lightbend is skipped as the
+# oracle (resolution-model §11 J9). The .expectation.md sidecar records the case;
+# `make generate-model-check` checks that the reference model gives the YAML's outcome.
+
+description: allowUnresolved; a cycle b.y -> a.y -> ${?b.x} through a kept stack, b written first, loads with a and b kept (E23 document order). Lightbend 1.4.10 is order-stable but key-name-dependent here (a cycle error for these key names in both orders, NotResolved with b -> q, a -> c), so it is skipped as the oracle.
+xref: [E12, E23, resolution-model-8.2, resolution-model-11, py.hocon#79]
+
+lightbendSkip: true
+
+sources:
+  receiver:
+    parseString: |
+      b = {y = ${a.y}} ${__HOCON_DR_ABSENT__}
+      b.y = 1
+      a = ${__HOCON_DR_ABSENT__} ${?b.x}
+    parseOptions:
+      resolveSubstitutions: false
+
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }
+
+expect:
+  outcome: success
+  isResolved: false
+  getter:
+    - { path: "a", expectError: NotResolved }
+    - { path: "b", expectError: TypeError }

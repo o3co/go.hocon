@@ -1,0 +1,32 @@
+# dr52 — dr51 with the keys renamed (b → q, a → c): the same result
+#
+# The document of dr51 with `b` renamed `q` and `a` renamed `c`, in the same line order
+# (reader first). The result must not depend on key names (resolution-model §11), so it is
+# dr51's: `${?q.x}` walks the kept stack `q`, reaches the kept concatenation below
+# `q.y = 1` and fails with NotResolved (§3.4, §8.2, J7).
+#
+# Lightbend 1.4.10 is order-stable here but key-name-dependent: with dr51's names (b, a)
+# it fails with "${a.y} was part of a cycle"; with these names it gives NotResolved q.x,
+# the answer resolution-model gives for both, so this case is Lightbend-generated.
+# We choose key-name independence (resolution-model §11 J9).
+
+description: allowUnresolved; dr51 with the keys renamed (b -> q, a -> c) fails with NotResolved, as dr51 does (key-name independence; Lightbend agrees with these names).
+xref: [E12, E23, resolution-model-8.2, resolution-model-11, py.hocon#79]
+
+sources:
+  receiver:
+    parseString: |
+      c = ${__HOCON_DR_ABSENT__} ${?q.x}
+      q = {y = ${c.y}} ${__HOCON_DR_ABSENT__}
+      q.y = 1
+    parseOptions:
+      resolveSubstitutions: false
+
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }
+
+expect:
+  outcome: error
+  errorAt: 1
+  errorCategory: NotResolved
