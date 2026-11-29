@@ -30,7 +30,7 @@ func (r *getterRecorder) Fatalf(format string, args ...any) { r.Errorf(format, a
 // The getter assertions fail when they should and pass when they should; an
 // assertion the runner does not know fails instead of passing unchecked.
 func TestDeferredResolutionGetterAssertions(t *testing.T) {
-	cfg, err := hocon.ParseString("obj { x = 1 }\nn = 1\ns = hi\nz = null\nlist = [1, 2]\n")
+	cfg, err := hocon.ParseString("obj { x = 1 }\nnul { y = null }\nn = 1\ns = hi\nz = null\nlist = [1, 2]\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +51,9 @@ func TestDeferredResolutionGetterAssertions(t *testing.T) {
 		{"two expectations", yamlscenario.GetterAssert{Path: "n", ExpectInt: i64(1), ExpectString: str("1")}, true},
 		{"expectObject matches", yamlscenario.GetterAssert{Path: "obj", ExpectObject: map[string]any{"x": 1}}, false},
 		{"expectObject differs", yamlscenario.GetterAssert{Path: "obj", ExpectObject: map[string]any{"x": 2}}, true},
+		{"expectObject with a string for a number", yamlscenario.GetterAssert{Path: "obj", ExpectObject: map[string]any{"x": "1"}}, true},
+		{"expectObject null under another key", yamlscenario.GetterAssert{Path: "nul", ExpectObject: map[string]any{"x": nil}}, true},
+		{"expectObject null matches", yamlscenario.GetterAssert{Path: "nul", ExpectObject: map[string]any{"y": nil}}, false},
 		{"expectInt matches", yamlscenario.GetterAssert{Path: "n", ExpectInt: i64(1)}, false},
 		{"expectInt on a missing key", yamlscenario.GetterAssert{Path: "nope", ExpectInt: i64(1)}, true},
 	} {

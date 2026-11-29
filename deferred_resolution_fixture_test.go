@@ -664,13 +664,15 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 			reportFailure(t, failGetter, "scenario %s getter %q: %v", id, g.Path, err)
 			return
 		}
-		want, err := json.Marshal(g.ExpectObject)
-		if err != nil {
-			reportFailure(t, failOther, "scenario %s getter %q: expectObject is not JSON: %v", id, g.Path, err)
+		var gotV any
+		if err := json.Unmarshal([]byte(got), &gotV); err != nil {
+			reportFailure(t, failOther, "scenario %s getter %q: rendered JSON is not valid: %v", id, g.Path, err)
 			return
 		}
-		if !drJSONEqual(want, []byte(got)) {
-			reportFailure(t, failGetter, "scenario %s getter %q: got %s want %s", id, g.Path, got, want)
+		// jsonEqual keeps types and key presence (drJSONDeepEqual compares
+		// scalars as strings and treats a missing key as null).
+		if !jsonEqual(g.ExpectObject, gotV) {
+			reportFailure(t, failGetter, "scenario %s getter %q: got %s want %v", id, g.Path, got, g.ExpectObject)
 		}
 	case g.ExpectArray != nil:
 		actual, err := cfg.GetIntSliceE(g.Path)
