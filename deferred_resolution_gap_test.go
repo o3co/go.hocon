@@ -159,6 +159,7 @@ expect:
 		"second document":          passing + "---\nbogus: 1\n",
 		"null expectArray element": strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: [1, null] }`, 1),
 		"quoted tagged expectInt":  strings.Replace(passing, "expectInt: 1 }", `expectInt: !!int "1" }`, 1),
+		"block tagged expectInt":   strings.Replace(passing, `    - { path: "a", expectInt: 1 }`, "    - path: a\n      expectInt: !!int |-\n        1", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := recordScenario(t, "mut", writeScenario(t, dir, "mut.yaml", mutated), nil)
