@@ -101,6 +101,11 @@ func TestDeferredResolutionGapStates(t *testing.T) {
 			gap, "failed for another reason"},
 		{"an unknown getter key", writeScenario(t, dir, "zz01-key.yaml", strings.Replace(zz01Failing, "expectInt: 2", "expectInt: 2, expectBogus: 2", 1)),
 			gap, "failed for another reason"},
+		{"a runner failure under a gap that lists other", writeScenario(t, dir, "zz01-probe.yaml", strings.Replace(zz01Failing, "expectInt: 2", "probe: bool, expectError: TypeError", 1)),
+			knownGap{"stand-in", []failureKind{failOther}}, "fix the entry"},
+		{"a kind listed twice", failing,
+			knownGap{"stand-in", []failureKind{failIntGetter, failIntDecode, failIntGetter}}, "fix the entry"},
+		{"no kind", failing, knownGap{"stand-in", nil}, "fix the entry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failure, _ := verdictOf(t, tc.path, tc.gap)
@@ -112,7 +117,8 @@ func TestDeferredResolutionGapStates(t *testing.T) {
 }
 
 // A key the runner does not know, next to keys it knows, fails the run
-// instead of being skipped (fixture-conventions, "Unknown keys").
+// instead of being skipped (fixture-conventions, "Unknown keys"); so do an
+// integer expectation that is not an integer, and a second document.
 func TestDeferredResolutionRejectsUnknownKeys(t *testing.T) {
 	const passing = `description: reads a = 1
 sources:
@@ -132,15 +138,18 @@ expect:
 		t.Fatalf("the unmutated scenario fails: %v", rec.failures)
 	}
 	for name, mutated := range map[string]string{
-		"getter key": strings.Replace(passing, "expectInt: 1 }", "expectInt: 1, expectBool: true }", 1),
-		"expect key": strings.Replace(passing, "isResolved: true", "isResolved: true\n  expectBogus: 1", 1),
-		"top key":    strings.Replace(passing, "description:", "bogus: 1\ndescription:", 1),
-		"step key":   strings.Replace(passing, "as: r0 }", "as: r0, bogus: 1 }", 1),
+		"getter key":         strings.Replace(passing, "expectInt: 1 }", "expectInt: 1, expectBool: true }", 1),
+		"expect key":         strings.Replace(passing, "isResolved: true", "isResolved: true\n  expectBogus: 1", 1),
+		"top key":            strings.Replace(passing, "description:", "bogus: 1\ndescription:", 1),
+		"step key":           strings.Replace(passing, "as: r0 }", "as: r0, bogus: 1 }", 1),
+		"float expectInt":    strings.Replace(passing, "expectInt: 1 }", "expectInt: 1.9 }", 1),
+		"string expectArray": strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: ["x"] }`, 1),
+		"second document":    passing + "---\nbogus: 1\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := recordScenario(t, "mut", writeScenario(t, dir, "mut.yaml", mutated), nil)
-			if len(rec.failures) != 1 || !strings.Contains(rec.failures[0], "not found in type") {
-				t.Fatalf("failures = %v, want one unknown-field failure", rec.failures)
+			if len(rec.failures) != 1 || !strings.Contains(rec.failures[0], "decode ") {
+				t.Fatalf("failures = %v, want one decode failure", rec.failures)
 			}
 		})
 	}

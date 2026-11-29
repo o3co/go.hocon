@@ -353,6 +353,18 @@ func recordScenario(t *testing.T, id, yamlPath string, kinds []failureKind) *gap
 // gapVerdict judges a known gap's recorded run: the failure message when the
 // run is not exactly the gap's failure, otherwise the skip message.
 func gapVerdict(id string, gap knownGap, rec *gapRecorder) (failure, skip string) {
+	// A gap lists at least one kind, each once, and never "other": a runner
+	// failure is never a gap's expected failure.
+	listed := map[failureKind]bool{}
+	for _, k := range gap.kinds {
+		if k == failOther || listed[k] {
+			return fmt.Sprintf("scenario %s: drKnownGaps entry lists %q twice or lists \"other\": fix the entry", id, k), ""
+		}
+		listed[k] = true
+	}
+	if len(listed) == 0 {
+		return fmt.Sprintf("scenario %s: drKnownGaps entry lists no kind: fix the entry", id), ""
+	}
 	if len(rec.failures) > 0 {
 		return fmt.Sprintf("scenario %s (known gap, but failed for another reason):\n%s", id, strings.Join(rec.failures, "\n")), ""
 	}
@@ -820,7 +832,7 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 			reportFailure(t, failGetter, "scenario %s getter %q: got %q (%v) want %q", id, g.Path, got, err, *g.ExpectString)
 		}
 	case g.ExpectInt != nil:
-		checkNumber(t, id, cfg, g.Path, numberReads["int"], *g.ExpectInt)
+		checkNumber(t, id, cfg, g.Path, numberReads["int"], int64(*g.ExpectInt))
 	case g.ExpectDouble != nil:
 		checkNumber(t, id, cfg, g.Path, numberReads["double"], *g.ExpectDouble)
 	case g.ExpectObject != nil:
@@ -854,13 +866,9 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 			reportFailure(t, failGetter, "scenario %s getter %q: len(actual)=%d want %d", id, g.Path, len(actual), len(g.ExpectArray))
 			return
 		}
-		for i, ev := range g.ExpectArray {
-			expectedInt, ok := numericToInt(ev)
-			if !ok {
-				continue
-			}
-			if int64(actual[i]) != expectedInt {
-				reportFailure(t, failGetter, "scenario %s getter %q[%d]: got %d want %d", id, g.Path, i, actual[i], expectedInt)
+		for i, want := range g.ExpectArray {
+			if int64(actual[i]) != int64(want) {
+				reportFailure(t, failGetter, "scenario %s getter %q[%d]: got %d want %d", id, g.Path, i, actual[i], want)
 			}
 		}
 	}
@@ -946,16 +954,4 @@ func wrongType(err error) bool {
 		return strings.HasPrefix(ce.Message, "expected ")
 	}
 	return strings.Contains(err.Error(), "hocon: expected ")
-}
-
-func numericToInt(v any) (int64, bool) {
-	switch x := v.(type) {
-	case int:
-		return int64(x), true
-	case int64:
-		return x, true
-	case float64:
-		return int64(x), true
-	}
-	return 0, false
 }

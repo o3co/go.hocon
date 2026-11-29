@@ -16,7 +16,9 @@ package yamlscenario
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 
 	"gopkg.in/yaml.v3"
 )
@@ -31,7 +33,28 @@ func Decode(data []byte) (Scenario, error) {
 	if err := dec.Decode(&sc); err != nil {
 		return Scenario{}, fmt.Errorf("yamlscenario: %w", err)
 	}
+	// A second document would go unread, and its keys unchecked.
+	if err := dec.Decode(&yaml.Node{}); !errors.Is(err, io.EOF) {
+		return Scenario{}, fmt.Errorf("yamlscenario: want one YAML document (%v)", err)
+	}
 	return sc, nil
+}
+
+// Int is an integer written as a YAML integer. yaml.v3 would truncate 1.9
+// into an int64; Int rejects anything but an !!int.
+type Int int64
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (i *Int) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.Tag != "!!int" {
+		return fmt.Errorf("line %d: want an integer, got %s %q", node.Line, node.Tag, node.Value)
+	}
+	var v int64
+	if err := node.Decode(&v); err != nil {
+		return err
+	}
+	*i = Int(v)
+	return nil
 }
 
 // Scenario is the top-level YAML document.
@@ -83,9 +106,9 @@ type GetterAssert struct {
 	Path         string         `yaml:"path"`
 	Probe        string         `yaml:"probe,omitempty"`
 	ExpectString *string        `yaml:"expectString,omitempty"`
-	ExpectInt    *int64         `yaml:"expectInt,omitempty"`
+	ExpectInt    *Int           `yaml:"expectInt,omitempty"`
 	ExpectDouble *float64       `yaml:"expectDouble,omitempty"`
 	ExpectObject map[string]any `yaml:"expectObject,omitempty"`
-	ExpectArray  []any          `yaml:"expectArray,omitempty"`
+	ExpectArray  []Int          `yaml:"expectArray,omitempty"`
 	ExpectError  string         `yaml:"expectError,omitempty"` // e.g. "NotResolved"
 }

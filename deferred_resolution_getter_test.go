@@ -37,7 +37,7 @@ func TestDeferredResolutionGetterAssertions(t *testing.T) {
 		t.Fatal(err)
 	}
 	str := func(s string) *string { return &s }
-	i64 := func(i int64) *int64 { return &i }
+	i64 := func(i int64) *yamlscenario.Int { v := yamlscenario.Int(i); return &v }
 	f64 := func(f float64) *float64 { return &f }
 	for _, tc := range []struct {
 		name string
