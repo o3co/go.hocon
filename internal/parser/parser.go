@@ -115,9 +115,41 @@ func ParseBytes(src []byte) (*ObjectNode, error) {
 	return Parse(string(src))
 }
 
+// MaxNestingDepth is the deepest a value may sit in a document: the number
+// of objects and arrays on the path from the root object (depth 0) to it.
+// Each key-path segment before the last counts as a level, as the object it
+// implies does: in `a.b.c = 1` the objects a and b are at depths 1 and 2.
+// `key += value` counts the array the value goes into. Deeper input is
+// a parse error (go.hocon#233). Without the bound, about 860,000 nested
+// arrays exhausted Go's 1 GB goroutine stack, which the runtime reports as
+// `fatal error: stack overflow` and which no recover can catch. The value is
+// fixed and above what Lightbend 1.4.10 loads (about 3,300 nested objects and
+// 4,200 nested arrays), so every config it loads still loads, except a key
+// path that implies more than 5,000 objects (5,002 segments or more), which
+// Lightbend parses (up to about 9,750 segments) but cannot render.
+const MaxNestingDepth = 5000
+
 type parser struct {
 	lex     *lexer.Lexer
 	current lexer.Token
+	// depth is the nesting depth of the value being parsed (MaxNestingDepth).
+	depth int
+}
+
+// enter adds levels of nesting for the value about to be parsed at
+// line:col, or fails when that would exceed MaxNestingDepth. Every enter
+// that succeeds is paired with leave.
+func (p *parser) enter(levels, line, col int) error {
+	if p.depth+levels > MaxNestingDepth {
+		return newError(line, col,
+			"nesting too deep: more than %d levels of objects and arrays (go.hocon#233)", MaxNestingDepth)
+	}
+	p.depth += levels
+	return nil
+}
+
+func (p *parser) leave(levels int) {
+	p.depth -= levels
 }
 
 func (p *parser) advance() {
@@ -616,7 +648,17 @@ func (p *parser) parseField() (*FieldNode, error) {
 	default:
 		return nil, newError(p.current.Line, p.current.Col, "expected ':', '=' or '{' after key")
 	}
+	// Each key segment before the last implies an object one level deeper,
+	// and `+=` puts the value in an array (`key = ${?key} [value]`).
+	implied := max(len(key)-1, 0)
+	if append_ {
+		implied++
+	}
+	if err := p.enter(implied, line, col); err != nil {
+		return nil, err
+	}
 	val, err := p.parseValue()
+	p.leave(implied)
 	if err != nil {
 		return nil, err
 	}
@@ -996,9 +1038,14 @@ func (p *parser) parseSingleValue() (Node, error) {
 	}
 	line, col := p.current.Line, p.current.Col
 	switch p.current.Type {
-	case lexer.TokenLBrace:
-		return p.parseObject()
-	case lexer.TokenLBracket:
+	case lexer.TokenLBrace, lexer.TokenLBracket:
+		if err := p.enter(1, line, col); err != nil {
+			return nil, err
+		}
+		defer p.leave(1)
+		if p.current.Type == lexer.TokenLBrace {
+			return p.parseObject()
+		}
 		return p.parseArray()
 	case lexer.TokenSubstitution:
 		val := p.current.Value

@@ -24,6 +24,10 @@ type pos struct{ line, col int }
 
 func (p pos) nodePos() (int, int) { return p.line, p.col }
 
+// Pos returns the 1-based source line and column of the node (0, 0 when
+// unknown); every node type and FieldNode embed pos.
+func (p pos) Pos() (line, col int) { return p.line, p.col }
+
 // ObjectNode represents a HOCON object { key: value, ... }.
 type ObjectNode struct {
 	pos

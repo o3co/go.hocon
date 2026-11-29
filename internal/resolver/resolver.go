@@ -228,6 +228,18 @@ func deepMerge(dst, src *ObjectVal) *ObjectVal {
 // MergeUnresolved (which does its own prior bookkeeping) pass false and are
 // byte-for-byte unchanged.
 func deepMergeAt(dst, src *ObjectVal, pathPrefix []string, savePriors bool) *ObjectVal {
+	return deepMergeTracked(dst, src, pathPrefix, savePriors, nil)
+}
+
+// deepMergeTracked is deepMergeAt; when composed is not nil it is set if the
+// merge folded a prior or filled a sentinel. Without that, the result is no
+// taller than its operands (depth.go).
+func deepMergeTracked(dst, src *ObjectVal, pathPrefix []string, savePriors bool, composed *bool) *ObjectVal {
+	note := func(changed bool) {
+		if changed && composed != nil {
+			*composed = true
+		}
+	}
 	result := newObjectVal()
 	// add all dst keys first
 	for _, k := range dst.keys {
@@ -244,13 +256,14 @@ func deepMergeAt(dst, src *ObjectVal, pathPrefix []string, savePriors bool) *Obj
 			// both object → merge
 			if do, dok := dv.(*ObjectVal); dok {
 				if so, sok := sv.(*ObjectVal); sok {
-					result.values[k] = deepMergeAt(do, so, append(append([]string{}, pathPrefix...), k), savePriors)
+					result.values[k] = deepMergeTracked(do, so, append(append([]string{}, pathPrefix...), k), savePriors, composed)
 					continue
 				}
 			}
 			if savePriors {
 				childKey := segmentsToKey(append(append([]string{}, pathPrefix...), k))
 				if folded, doSave := foldOrSkipPrior(sv, childKey, result.priorValues[k]); doSave {
+					note(folded != sv)
 					result.priorValues[k] = folded
 				}
 			}
@@ -262,6 +275,7 @@ func deepMergeAt(dst, src *ObjectVal, pathPrefix []string, savePriors bool) *Obj
 			// first, then the later include's appended elements.
 			if containsKnownAbsentSentinel(dv) {
 				result.values[k] = rehydrateSentinel(dv, sv)
+				note(result.values[k] != dv)
 				continue
 			}
 			// #135: dst's value is a deferred `+=` chain that still carries a LIVE
@@ -283,8 +297,10 @@ func deepMergeAt(dst, src *ObjectVal, pathPrefix []string, savePriors bool) *Obj
 				if foldedSrc, ok := foldOrSkipPrior(sv, fullKey, src.priorValues[k]); ok {
 					if dstPrior, has := dst.priorValues[k]; has {
 						result.priorValues[k] = rehydrateSentinel(dstPrior, foldedSrc)
+						note(true)
 					} else {
 						result.priorValues[k] = foldedSrc
+						note(foldedSrc != sv)
 					}
 				}
 				continue
@@ -339,6 +355,21 @@ func (s *ScalarVal) val() {}
 // Result is the output of Resolve.
 type Result struct {
 	Root *ObjectVal
+	// mayBeTooDeep is set when the result could be deeper than maxDepth, so
+	// a deferred check has to walk it (CheckDepth).
+	mayBeTooDeep bool
+}
+
+// CheckDepth holds root, the result or the part of it the caller keeps, to
+// the nesting-depth limit; for a caller that set Options.DeferDepthCheck.
+func (res *Result) CheckDepth(root *ObjectVal) error {
+	if !res.mayBeTooDeep {
+		return nil
+	}
+	if k, deep := tooDeepKey(root, maxDepth, false); deep {
+		return errNestingTooDeep(k, 0, 0)
+	}
+	return nil
 }
 
 // Options controls resolution behavior.
@@ -364,6 +395,10 @@ type Options struct {
 	// AllowUnresolved, when true, leaves unresolved (non-optional) substitution
 	// placeholders in place instead of returning a ResolveError (E12 ResolveOptions.AllowUnresolved).
 	AllowUnresolved bool
+	// DeferDepthCheck leaves the nesting-depth check of the result to the
+	// caller (Result.CheckDepth), for a caller that drops part of the result
+	// first (ResolveWith keeps only the receiver's paths).
+	DeferDepthCheck bool
 }
 
 // ResolveError wraps resolution failures.
@@ -450,11 +485,29 @@ func ResolveTree(tree *ObjectVal, opts Options) (*Result, error) {
 	for k, v := range tree.priorValues {
 		r.priorValues[k] = v
 	}
+	// The recursive walks below (maxSubstLenOf, sourceNodes, resolution
+	// itself) must not meet a tree deeper than stackBound. Phase 1 keeps its
+	// tree within it; a tree merged by WithFallback was not built as one, and
+	// merging can stack a fallback's prior under a receiver's.
+	if k, deep := tooDeepKey(tree, stackBound, true); deep {
+		return nil, errTooDeepToResolve(k, 0, 0)
+	}
 	out, err := r.resolveSubstitutions(tree, tree)
 	if err != nil {
 		return nil, err
 	}
-	return &Result{Root: out}, nil
+	// The result is held to maxDepth exactly; the root object is depth 0.
+	// r.deepest bounds it from above, so the walk is only needed past that.
+	// In lenient mode a required substitution can be left as a sentinel that
+	// a later merge fills with another value, below containers r.deepest did
+	// not see, so the walk always runs.
+	res := &Result{Root: out, mayBeTooDeep: r.deepest > maxDepth || r.lenient}
+	if !opts.DeferDepthCheck {
+		if err := res.CheckDepth(out); err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
 }
 
 // ContainsPlaceholders reports whether any value in the tree is an unresolved
@@ -489,7 +542,19 @@ func valContainsPlaceholders(v Val) bool {
 }
 
 type resolver struct {
-	opts          Options
+	opts Options
+	// depth is the nesting depth of the value being built (phase 1) or the
+	// number of containers being resolved (phase 2); see depth.go.
+	depth int
+	// heights memoizes the heights of phase-2 results and composed those of
+	// the values phase 1 composes; deepest is the deepest a phase-2 container
+	// may sit (depth.go).
+	heights     *heights
+	composed    *heights
+	composedErr error // the first value phase 1 composed too deep (depth.go)
+	// filePath is the included file this child resolver builds, for errors.
+	filePath      string
+	deepest       int
 	resolving     map[string]bool // cycle detection
 	resolvedCache map[string]Val  // previously resolved values for self-reference
 	priorValues   map[string]Val  // previous value before self-referential overwrite (first pass)
@@ -778,12 +843,20 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 	}
 
 	for _, field := range node.Fields {
+		// A value composed for the previous field was too deep (depth.go).
+		if err := r.checkNoted(); err != nil {
+			return nil, err
+		}
 		// include directive
 		if inc, ok := field.Value.(*parser.IncludeNode); ok {
 			included, err := r.resolveInclude(inc, pathPrefix)
 			if err != nil {
 				return nil, err
 			}
+			// The included object merges into obj: its keys sit where obj's
+			// do. Merging an extensionless include's variants can compose
+			// priors below the top level, so the whole tree is checked.
+			r.noteComposed(included, r.depth-1, segmentsToKey(pathPrefix), inc)
 			// Apply the included object's fields as if they had been written
 			// inline at the include's position: included assignments override
 			// earlier parent assignments, and for non-object collisions the
@@ -800,7 +873,12 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 					if eo, eok := existing.(*ObjectVal); eok {
 						if io, iok := iv.(*ObjectVal); iok {
 							// both objects → deep merge with included on top
-							obj.set(k, deepMergeAt(io, eo, append(append([]string{}, pathPrefix...), k), true))
+							var composed bool
+							merged := deepMergeTracked(io, eo, append(append([]string{}, pathPrefix...), k), true, &composed)
+							if composed {
+								r.noteComposed(merged, r.depth, fullKey, inc)
+							}
+							obj.set(k, merged)
 							// #120: save existing as prior even on object+object
 							// merge, so a self-referential `${k}` in the included
 							// file's body (e.g. `o = { history = ${o}, v = 2 }`
@@ -810,6 +888,7 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 							// prior is recorded → "unresolved self-ref" error.
 							prior, doSave := foldOrSkipPrior(existing, fullKey, obj.priorValues[k])
 							if doSave {
+								r.notePrior(prior, existing, r.depth, fullKey, inc, obj.priorValues[k], r.priorValues[fullKey])
 								if len(pathPrefix) == 0 {
 									r.priorValues[fullKey] = prior
 								}
@@ -849,6 +928,7 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 						}
 					}
 					if doSave {
+						r.notePrior(prior, existing, r.depth, fullKey, inc, obj.priorValues[k], r.priorValues[fullKey])
 						// Write r.priorValues ONLY at top of the current resolver's
 						// scope. When the include is nested (pathPrefix != []), `k`
 						// is just a leaf name and would collide with an unrelated
@@ -866,6 +946,9 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 					// as a guard for any value-borne sentinel.
 					if containsKnownAbsentSentinel(iv) {
 						iv = rehydrateSentinel(iv, existing)
+						// iv is a value, but no sentinel reaches a value in the
+						// deferred model, so this is only bounded for the stack.
+						r.noteComposed(iv, r.depth, fullKey, inc)
 					}
 				} else if inclPrior, hasInclPrior := included.priorValues[k]; hasInclPrior {
 					// No collision in parent, but include's own dup-key chain
@@ -876,6 +959,7 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 					// is unset (priors survive subsequent shadowing).
 					prior, doSave := foldOrSkipPrior(inclPrior, fullKey, obj.priorValues[k])
 					if doSave {
+						r.notePrior(prior, nil, r.depth, fullKey, inc, obj.priorValues[k], r.priorValues[fullKey])
 						if len(pathPrefix) == 0 {
 							r.priorValues[fullKey] = prior
 						}
@@ -907,7 +991,17 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 		// For multi-segment keys like a.b, all segments form the path
 		// prefix for includes nested within the value.
 		childPrefix := append(append([]string{}, pathPrefix...), field.Key...)
+		// Each key segment before the last implies an object one level
+		// deeper (the parser counts them the same way; an include starts a
+		// child resolver below its site, so the sum is checked here too).
+		implied := max(len(field.Key)-1, 0)
+		if r.depth+implied > maxDepth {
+			line, col := field.Pos()
+			return nil, r.inFile(errNestingTooDeep(segmentsToKey(childPrefix), line, col))
+		}
+		r.depth += implied
 		val, err := r.resolveNode(field.Value, obj, childPrefix)
+		r.depth -= implied
 		if err != nil {
 			return nil, err
 		}
@@ -926,7 +1020,11 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 				if eo, eok := existing.(*ObjectVal); eok {
 					if nv, nok := val.(*ObjectVal); nok {
 						childPath := append(append([]string{}, pathPrefix...), key)
-						val = deepMergeAt(nv, eo, childPath, true) // new over existing: nv=dst wins
+						var composed bool
+						val = deepMergeTracked(nv, eo, childPath, true, &composed) // new over existing: nv=dst wins
+						if composed {
+							r.noteComposed(val, r.depth, fullKey, &field)
+						}
 					}
 				}
 				// Always save existing as prior (whether or not val deep-merged
@@ -942,6 +1040,7 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 				// value is always self-ref-free (#118 chain invariant).
 				priorToSave, doSave := foldOrSkipPrior(existing, fullKey, r.priorValues[fullKey])
 				if doSave {
+					r.notePrior(priorToSave, existing, r.depth, fullKey, &field, r.priorValues[fullKey], obj.priorValues[key])
 					r.priorValues[fullKey] = priorToSave
 					obj.priorValues[key] = priorToSave // per-object scope for optional-substitution fallback
 				}
@@ -949,8 +1048,11 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 			}
 			obj.set(key, val)
 		} else {
-			r.setPath(obj, field.Key, val, field.Key)
+			r.setPath(obj, field.Key, val, field.Key, &field)
 		}
+	}
+	if err := r.checkNoted(); err != nil {
+		return nil, err
 	}
 	return obj, nil
 }
@@ -969,8 +1071,16 @@ func (r *resolver) resolveNode(node parser.Node, ctx *ObjectVal, pathPrefix []st
 		}
 		return &ScalarVal{Raw: n.Raw, Type: st, Separator: n.Separator}, nil
 	case *parser.ObjectNode:
+		if err := r.descend(n, pathPrefix); err != nil {
+			return nil, err
+		}
+		defer r.ascend()
 		return r.resolveObject(n, nil, pathPrefix)
 	case *parser.ArrayNode:
+		if err := r.descend(n, pathPrefix); err != nil {
+			return nil, err
+		}
+		defer r.ascend()
 		arr := &ArrayVal{}
 		for _, elem := range n.Elements {
 			v, err := r.resolveNode(elem, ctx, pathPrefix)
@@ -1103,8 +1213,20 @@ func (r *resolver) resolveVal(v Val, root *ObjectVal, path string) (Val, error) 
 	case *concatPlaceholder:
 		return r.resolveConcat(vv.vals, root, path, vv.line, vv.col)
 	case *ObjectVal:
+		if r.depth+1 > stackBound {
+			return nil, errTooDeepToResolve(segmentsToKey(r.resolvingFieldPath), 0, 0)
+		}
+		r.depth++
+		r.deepest = max(r.deepest, r.depth)
+		defer func() { r.depth-- }()
 		return r.resolveSubstitutions(vv, root)
 	case *ArrayVal:
+		if r.depth+1 > stackBound {
+			return nil, errTooDeepToResolve(segmentsToKey(r.resolvingFieldPath), 0, 0)
+		}
+		r.depth++
+		r.deepest = max(r.deepest, r.depth)
+		defer func() { r.depth-- }()
 		arr := &ArrayVal{}
 		for _, elem := range vv.Elements {
 			rv, err := r.resolveVal(elem, root, path)
@@ -1206,7 +1328,7 @@ func (r *resolver) resolveSubst(s *substPlaceholder, root *ObjectVal) (out Val, 
 	// value gets returned by the inner ${?a} re-entrant call.
 	if !r.resolving[key] {
 		if cached, ok := r.resolvedCache[key]; ok {
-			return cached, nil
+			return r.spliceCached(cached, key, n)
 		}
 	}
 
@@ -1214,7 +1336,7 @@ func (r *resolver) resolveSubst(s *substPlaceholder, root *ObjectVal) (out Val, 
 		// Check if a previously resolved value exists (self-referential substitution).
 		// e.g. path=${path}["/extra"] — the ${path} should resolve to the prior value.
 		if cached, ok := r.resolvedCache[key]; ok {
-			return cached, nil
+			return r.spliceCached(cached, key, n)
 		}
 		// Check for prior (pre-overwrite) value saved during first pass. Nested
 		// paths keep their immediate prior on the parent object, so use the same
@@ -1438,6 +1560,8 @@ func (r *resolver) resolveSubst(s *substPlaceholder, root *ObjectVal) (out Val, 
 				Col:     n.Col(),
 			}
 		}
+		// An env list is an array of scalars, built here, one level below.
+		r.deepest = max(r.deepest, r.depth+1)
 		return r.resolveEnvList(s, segStrs, n)
 	}
 
@@ -1868,7 +1992,7 @@ func (r *resolver) lookupPathObj(obj *ObjectVal, segments []string) (*ObjectVal,
 	return ov, ok
 }
 
-func (r *resolver) setPath(obj *ObjectVal, segments []string, val Val, fullPath []string) {
+func (r *resolver) setPath(obj *ObjectVal, segments []string, val Val, fullPath []string, field *parser.FieldNode) {
 	if len(segments) == 1 {
 		key := segments[0]
 		fullKey := segmentsToKey(fullPath)
@@ -1876,7 +2000,11 @@ func (r *resolver) setPath(obj *ObjectVal, segments []string, val Val, fullPath 
 		if existing, ok := obj.Get(key); ok {
 			if eo, eok := existing.(*ObjectVal); eok {
 				if nv, nok := val.(*ObjectVal); nok {
-					val = deepMergeAt(nv, eo, fullPath, true) // new over existing: nv=dst wins
+					var composed bool
+					val = deepMergeTracked(nv, eo, fullPath, true, &composed) // new over existing: nv=dst wins
+					if composed {
+						r.noteComposed(val, r.depth+len(fullPath)-1, fullKey, field)
+					}
 				}
 			}
 			// #120: always save existing as prior (mirror of the top-level
@@ -1899,6 +2027,7 @@ func (r *resolver) setPath(obj *ObjectVal, segments []string, val Val, fullPath 
 			}
 			priorToSave, doSave := foldOrSkipPrior(existing, fullKey, old)
 			if doSave {
+				r.notePrior(priorToSave, existing, r.depth+len(fullPath)-1, fullKey, field, r.priorValues[fullKey], obj.priorValues[key])
 				// Write r.priorValues keyed by the FULL dotted path. The previous
 				// implementation deliberately avoided r.priorValues because it
 				// used the bare leaf key (which would collide with an unrelated
@@ -1921,8 +2050,10 @@ func (r *resolver) setPath(obj *ObjectVal, segments []string, val Val, fullPath 
 	}
 	if childObj == nil {
 		childObj = newObjectVal()
+	} else {
+		r.objectChanged() // an existing object, about to change in place
 	}
-	r.setPath(childObj, segments[1:], val, fullPath)
+	r.setPath(childObj, segments[1:], val, fullPath, field)
 	obj.set(segments[0], childObj)
 }
 
@@ -2108,6 +2239,14 @@ func (r *resolver) loadIncludeFile(path string, required bool) (*ObjectVal, erro
 				FilePath: path,
 			}
 		}
+		for key := range props {
+			// Each key segment before the last implies an object.
+			if r.depth+strings.Count(key, ".") > maxDepth {
+				e := errNestingTooDeep(key, 0, 0)
+				e.FilePath = path
+				return nil, e
+			}
+		}
 		return propsToObjectVal(props), nil
 	}
 
@@ -2157,7 +2296,9 @@ func (r *resolver) parseAndResolve(data []byte, filePath string) (*ObjectVal, er
 		resolvedCache: make(map[string]Val),
 		priorValues:   make(map[string]Val),
 		includeStack:  r.includeStack,
-		lenient:       true, // don't error on unresolved substitutions; leave as placeholders
+		lenient:       true,    // don't error on unresolved substitutions; leave as placeholders
+		depth:         r.depth, // the included object merges at the include site
+		filePath:      filePath,
 	}
 	// Phase 1 only: build the tree, leave substitutions unresolved.
 	return childResolver.resolveObject(ast, nil, nil)
@@ -2258,6 +2399,7 @@ func (r *resolver) parseAndResolvePackage(data []byte, virtualPath string) (*Obj
 		priorValues:   make(map[string]Val),
 		includeStack:  r.includeStack,
 		lenient:       true,
+		depth:         r.depth, // the included object merges at the include site
 	}
 	// Phase 1 only: build the tree, leave substitutions unresolved (#135).
 	obj, err := childResolver.resolveObject(ast, nil, nil)
