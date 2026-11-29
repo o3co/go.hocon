@@ -9,6 +9,7 @@
 package hocon
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -68,7 +69,7 @@ func coerceMap(in map[string]any, depth int) (*resolver.ObjectVal, error) {
 	sort.Strings(keys)
 	for _, k := range keys {
 		v, err := coerceValue(in[k], depth)
-		if err == errFromMapTooDeep {
+		if errors.Is(err, errFromMapTooDeep) {
 			return nil, err
 		}
 		if err != nil {
@@ -124,7 +125,7 @@ func coerceValue(v any, depth int) (resolver.Val, error) {
 		arr := &resolver.ArrayVal{}
 		for i, e := range x {
 			ev, err := coerceValue(e, depth+1)
-			if err == errFromMapTooDeep {
+			if errors.Is(err, errFromMapTooDeep) {
 				return nil, err
 			}
 			if err != nil {
