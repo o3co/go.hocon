@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — deep nesting ended the process ([#233](https://github.com/o3co/go.hocon/issues/233))
+
+- **A value nested more than 5,000 levels deep fails with an error instead
+  of crashing.** go had no nesting limit. About 860,000 nested arrays
+  exhausted Go's 1 GB goroutine stack, which the runtime reports as
+  `fatal error: stack overflow`: the process exits, and `recover` cannot
+  catch it. Depth counts objects and arrays from the root object; each
+  key-path segment before the last counts as a level, since it implies an
+  object (`a.b.c = 1` implies `a` and `b`), and `+=` counts its array.
+  - A document nested deeper is a `*ParseError`.
+  - A value that includes, substitutions or repeated self-referential
+    assignments (`a = [${?a}]` written over and over) would nest deeper is a
+    `*ResolveError`.
+  - `FromMap` returns an error for maps and slices nested deeper. That
+    includes a map that contains itself, which used to recurse until the
+    process died.
+
+  The limit is fixed. Lightbend 1.4.10 loads about 3,300 nested objects and
+  4,200 nested arrays, so every config it loads still loads, except a key
+  path of 5,002 to about 9,750 segments, which Lightbend parses but cannot
+  render (its render overflows at about 4,370). Substitution chains
+  (`b = ${a}`, `c = ${b}`, …) are not nesting and are not limited. A value
+  as written, in a document or an included file, is held to 5,000 levels at
+  the place it is written, even if a later assignment overrides it. Values
+  that overriding composes and the config never returns (a self-reference
+  folding a key's earlier value into a later one, which go resolves in some
+  cases and Lightbend does not, and the recursion of resolving them) are held
+  only to a bound twenty times deeper (100,000 levels), which keeps the stack
+  safe. So the one other config that now fails although its returned values
+  fit is one whose composed values, or whose resolution, nest more than
+  100,000 levels: for example `a = [[…${?a}…]]` with 4,999 arrays written 21
+  times and then `a = 1` (linear in size, quadratic to resolve). Lightbend
+  cannot load these either; it overflows its stack at a few thousand. A
+  differential
+  against 1.14.3 on 157,685 generated and corpus inputs found 6 that read
+  differently, each nested 8,000 levels or more; no other input changed
+  result.
+
 ### Fixed — **BREAKING (spec fix, E8)**: a value that starts with `-.` is text, not a number ([xx.hocon#140](https://github.com/o3co/xx.hocon/issues/140))
 
 - **An unquoted run that starts with `-.` is no longer a number**, as in

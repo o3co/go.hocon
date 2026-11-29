@@ -1,0 +1,39 @@
+# dr47 — a memoized list does not answer the second descent (reader last)
+#
+# `x = ${s}` with `s = [${r}]`: resolved, `s` is `[5]`, which ignores fallbacks; the raw
+# list `[${r}]` that a restriction leaves does not. With the reader written (and named)
+# last, `${s}` is memoized as `[5]` first. A path through a kept stack is looked up
+# again with no full result that is an object, a list or a kept stack answering
+# (resolution-model §5.3, J7), so `x` is judged on its raw stack and the walk reaches
+# the kept substitution: NotResolved, as with the reader first (dr48).
+#
+# Lightbend 1.4.10 uses the memoized `[5]` for these key names and omits `z` (it
+# succeeds, isResolved false), and gives NotResolved with the reader named `p`. It is
+# skipped as the oracle; the expectation is the o3co decision J7, recorded in the
+# .expectation.md sidecar and checked against the reference model.
+
+description: allowUnresolved; ${?c.x.y} through a kept merge stack whose x is ${s} with s = [${r}], reader last, fails with NotResolved (resolution-model J7). Lightbend 1.4.10 omits z for these key names only, so it is skipped as the oracle.
+xref: [E12, resolution-model-8.2, resolution-model-J7, xx.hocon#146]
+
+lightbendSkip: true
+
+sources:
+  receiver:
+    parseString: |
+      a = ${__HOCON_DR_ABSENT__}
+      a = {x = ${s}}
+      s = [${r}]
+      r = 5
+      c = ${a}
+      z = ${?c.x.y}
+    parseOptions:
+      resolveSubstitutions: false
+
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }
+
+expect:
+  outcome: error
+  errorAt: 1
+  errorCategory: NotResolved

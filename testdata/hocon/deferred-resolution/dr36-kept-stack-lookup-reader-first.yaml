@@ -1,0 +1,37 @@
+# dr36 — lookup through a kept stack, reader resolved first
+#
+# Under allowUnresolved, `a` is a kept merge stack: the object on top, the
+# unresolved `${__HOCON_DR_ABSENT__}` below it. `c = ${a}` copies it.
+# A lookup through a kept stack walks its entries from the top (resolution-model
+# §3.4, J7): the object entries are searched for the key, and the lookup stops as
+# soon as the key's raw stack ignores fallbacks. If it reaches the kept unresolved
+# entry first, that entry may still hold or hide the key, so the resolve fails
+# with NotResolved, for `${?…}` as for `${…}` (§8.2). Lightbend 1.4.10 does the same
+# (ConfigDelayedMergeObject.attemptPeekWithPartialResolve).
+#
+# Here the reader is written first, and its name (`p`) also makes Lightbend resolve
+# it first. dr37 is the other order. The key is present but resolves to nothing
+# (`${?unset}`); before #146 the reference model omitted `p` in this order and
+# read the environment in the other.
+
+description: allowUnresolved; ${?c.x} through a kept merge stack whose top object does not cut x fails with NotResolved (reader first).
+xref: [E12, resolution-model-8.2, resolution-model-J7, xx.hocon#146]
+
+sources:
+  receiver:
+    parseString: |
+      p = ${?c.x}
+      a = ${__HOCON_DR_ABSENT__}
+      a = {x = ${?unset}}
+      c = ${a}
+    parseOptions:
+      resolveSubstitutions: false
+
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }
+
+expect:
+  outcome: error
+  errorAt: 1
+  errorCategory: NotResolved

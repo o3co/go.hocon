@@ -1,0 +1,39 @@
+# dr44 — the key is judged on its raw stack through a nested copy (reader last)
+#
+# dr43 with the kept stack copied inside an object: `d = {c = ${a}}`, and the reader
+# `z = ${?d.c.x}`, written (and named) last. The first descent takes `d.c` from the
+# memoized `${a}` / `${t}`, where `x = 5`. `find` meets a kept stack and starts again
+# from the root, with no full result answering at any level (resolution-model §5.3,
+# J7), so `x` is judged on its raw stack `${r}`: NotResolved, as with the reader first.
+# Walking `d.c` again alone would still see the memoized `{x: 5}`.
+#
+# Lightbend 1.4.10 gives `z = 5` for these key names and NotResolved with the reader
+# named `p`. Lightbend is skipped as the oracle; the expectation is the o3co decision
+# J7, recorded in the .expectation.md sidecar and checked against the reference model
+# by `make generate-model-check`.
+
+description: allowUnresolved; ${?d.c.x} through a copy d.c of a kept merge stack whose object entry is ${t} with t.x = ${r}, reader last, fails with NotResolved (resolution-model J7). Lightbend 1.4.10 gives z = 5 for these key names only (it resolves a before z by key hash), so it is skipped as the oracle.
+xref: [E12, resolution-model-8.2, resolution-model-J7, xx.hocon#146]
+
+lightbendSkip: true
+
+sources:
+  receiver:
+    parseString: |
+      a = ${__HOCON_DR_ABSENT__}
+      a = ${t}
+      t = {x = ${r}}
+      r = 5
+      d = {c = ${a}}
+      z = ${?d.c.x}
+    parseOptions:
+      resolveSubstitutions: false
+
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }
+
+expect:
+  outcome: error
+  errorAt: 1
+  errorCategory: NotResolved
