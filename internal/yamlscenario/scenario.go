@@ -29,7 +29,9 @@ import (
 //
 // It also rejects an expect: key, or a getter key, whose value is null: yaml.v3
 // leaves the field unset for a null without calling its unmarshaler, so the
-// key would be present and unchecked.
+// key would be present and unchecked. For the same reason it rejects a null
+// getter entry (yaml.v3 drops it from the list), and a merge key (<<) anywhere
+// in the document (a merge could bring in a null this check does not see).
 func Decode(data []byte) (Scenario, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
