@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -258,6 +259,48 @@ func TestIssue233_IncludedObjectsAddTheirSiteDepth(t *testing.T) {
 	}
 	deep := writeFiles(t, map[string]string{"main.conf": main, "inc.conf": nestedObjects(101)})
 	wantPhase1NestingError(t, parseFileWith(filepath.Join(deep, "main.conf")))
+}
+
+// An error raised while building an included file names that file, whose
+// line and column it gives.
+func TestIssue233_IncludeErrorsNameTheFile(t *testing.T) {
+	t.Parallel()
+	const site = maxNestingDepth - 100
+	main := "a = " + strings.Repeat("[", site-1) + `{ include "inc.conf" }` + strings.Repeat("]", site-1) + "\n"
+	dir := writeFiles(t, map[string]string{"main.conf": main, "inc.conf": nestedObjects(101)})
+	_, err := hocon.ParseFile(filepath.Join(dir, "main.conf"))
+	re := wantNestingResolveError(t, nil, err)
+	if filepath.Base(re.FilePath) != "inc.conf" || re.Line != 1 {
+		t.Fatalf("want inc.conf line 1, got %q line %d", re.FilePath, re.Line)
+	}
+}
+
+// Priors an include saves are dropped from the depth memo once superseded:
+// a nested object overridden by alternating fields and includes stays as
+// small in memory as without the guard.
+func TestIssue233_SupersededIncludePriorsAreNotKept(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("x {\n")
+	for i := 0; i < 3000; i++ {
+		fmt.Fprintf(&b, "k { a%d = 1 }\ninclude \"f.conf\"\n", i)
+	}
+	b.WriteString("}\n")
+	dir := writeFiles(t, map[string]string{"main.conf": b.String(), "f.conf": "k { z = 1 }\n"})
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	cfg, err := hocon.ParseFile(filepath.Join(dir, "main.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(cfg)
+	// About 6 MB live without the guard; 551 MB when superseded priors
+	// were kept.
+	if grown := int64(after.HeapAlloc) - int64(before.HeapAlloc); grown > 100<<20 {
+		t.Fatalf("live heap grew by %d MB", grown>>20)
+	}
 }
 
 // A package include is parsed by its own child resolver, which starts at the
@@ -554,7 +597,7 @@ func TestIssue233_DiscardedPriorsDoNotCount(t *testing.T) {
 	// walks the whole chain; the rest, last first, each find the next key
 	// cached (forward order would re-walk it for every key).
 	var b strings.Builder
-	pair := func(i int) { fmt.Fprintf(&b, "c%d = [${c%d}]\nc%d = {}\n", i, i+1, i) }
+	pair := func(i int) { fmt.Fprintf(&b, "c%d = [[${c%d}]]\nc%d = {}\n", i, i+1, i) }
 	pair(0)
 	b.WriteString("c2600 = {}\n")
 	for i := 2599; i >= 1; i-- {

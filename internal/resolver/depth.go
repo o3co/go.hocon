@@ -255,7 +255,7 @@ func children(v Val) ([]Val, int) {
 func (r *resolver) descend(n positioned, pathPrefix []string) error {
 	if r.depth+1 > maxDepth {
 		line, col := n.Pos()
-		return errNestingTooDeep(segmentsToKey(pathPrefix), line, col)
+		return r.inFile(errNestingTooDeep(segmentsToKey(pathPrefix), line, col))
 	}
 	r.depth++
 	return nil
@@ -277,20 +277,36 @@ func (r *resolver) noteComposed(v Val, base int, path string, at positioned) {
 	r.composedHeight(v, base, path, at)
 }
 
-// notePrior is noteComposed for v saved as a key's prior in place of
-// superseded. It keeps v's height, so the key's next prior, which usually
-// holds v, is checked without walking v again, and forgets superseded's.
-func (r *resolver) notePrior(v, superseded Val, base int, path string, at positioned) {
-	n, ok := r.composedHeight(v, base, path, at)
-	if !ok {
+// notePrior is noteComposed for v saved as a key's prior over the values in
+// superseded (every slot the save overwrites). It keeps v's height, so the
+// key's next prior, which usually holds v, is checked without walking v
+// again, and forgets the superseded ones', so a replaced prior is not kept
+// alive. A prior that is the key's current value, existing, as it was set
+// (no self-reference folded into it), is already held to the bounds at this
+// place, and is not walked.
+func (r *resolver) notePrior(v, existing Val, base int, path string, at positioned, superseded ...Val) {
+	if r.composedErr != nil {
 		return
 	}
-	if superseded != nil && superseded != v {
-		r.composed.forget(superseded)
+	if r.composed == nil {
+		r.composed = newHeights(false)
 	}
-	switch v.(type) {
-	case *ObjectVal, *ArrayVal, *concatPlaceholder:
-		r.composed.keep(v, n)
+	if v != existing {
+		// Walk v first: it usually holds a superseded prior, whose kept
+		// height the walk reuses.
+		n, ok := r.composedHeight(v, base, path, at)
+		if !ok {
+			return
+		}
+		switch v.(type) {
+		case *ObjectVal, *ArrayVal, *concatPlaceholder:
+			r.composed.keep(v, n)
+		}
+	}
+	for _, old := range superseded {
+		if old != nil && old != v {
+			r.composed.forget(old)
+		}
 	}
 }
 
@@ -307,7 +323,7 @@ func (r *resolver) composedHeight(v Val, base int, path string, at positioned) (
 	n, ok := r.composed.height(v, limit)
 	if !ok || n > limit {
 		line, col := at.Pos()
-		r.composedErr = errTooDeepToResolve(path, line, col)
+		r.composedErr = r.inFile(errTooDeepToResolve(path, line, col))
 		return 0, false
 	}
 	return n, true
@@ -339,4 +355,13 @@ func (r *resolver) objectChanged() {
 	if r.composed != nil {
 		r.composed.epoch++
 	}
+}
+
+// inFile names, on an error raised while building an included file, the file
+// its position refers to.
+func (r *resolver) inFile(e *ResolveError) *ResolveError {
+	if e.FilePath == "" {
+		e.FilePath = r.filePath
+	}
+	return e
 }

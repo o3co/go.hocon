@@ -28,16 +28,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   4,200 nested arrays, so every config it loads still loads, except a key
   path of 5,002 to about 9,750 segments, which Lightbend parses but cannot
   render (its render overflows at about 4,370). Substitution chains
-  (`b = ${a}`, `c = ${b}`, …) are not nesting and are not limited. Values a
-  config never returns (what a key held before it was overridden, which go
-  resolves in some cases and Lightbend does not, and the recursion of
-  resolving them) are held only to a bound twenty times deeper (100,000
-  levels), which keeps the stack safe. So the one other config that now
-  fails although its returned values fit is one whose overridden values, or
-  whose resolution, nest more than 100,000 levels: for example
-  `a = [[…${?a}…]]` with 4,999 arrays written 21 times and then `a = 1`
-  (linear in size, quadratic to resolve). Lightbend cannot load these either;
-  it overflows its stack at a few thousand. A differential
+  (`b = ${a}`, `c = ${b}`, …) are not nesting and are not limited. A value
+  as written, in a document or an included file, is held to 5,000 levels at
+  the place it is written, even if a later assignment overrides it. Values
+  that overriding composes and the config never returns (a self-reference
+  folding a key's earlier value into a later one, which go resolves in some
+  cases and Lightbend does not, and the recursion of resolving them) are held
+  only to a bound twenty times deeper (100,000 levels), which keeps the stack
+  safe. So the one other config that now fails although its returned values
+  fit is one whose composed values, or whose resolution, nest more than
+  100,000 levels: for example `a = [[…${?a}…]]` with 4,999 arrays written 21
+  times and then `a = 1` (linear in size, quadratic to resolve). Lightbend
+  cannot load these either; it overflows its stack at a few thousand. A
+  differential
   against 1.14.3 on 157,685 generated and corpus inputs found 6 that read
   differently, each nested 8,000 levels or more; no other input changed
   result.
