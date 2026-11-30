@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -285,7 +286,11 @@ func runScenario(t scenarioT, id, yamlPath string) {
 
 	switch sc.Expect.Outcome {
 	case "success":
-		validateSuccess(t, id, sc, artefacts, finalName, stepErrors)
+		lightbend, err := readLightbendJSON(drExpectedDir, yamlPath)
+		if err != nil {
+			t.Fatalf("scenario %s: %v", id, err)
+		}
+		validateSuccess(t, id, sc, artefacts, finalName, stepErrors, lightbend)
 	case "error":
 		validateError(t, id, sc, stepErrors)
 	default:
@@ -491,7 +496,9 @@ func rejectInapplicableExpect(t scenarioT, id string, sc yamlscenario.Scenario) 
 	}
 }
 
-func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts map[string]*hocon.Config, finalName string, stepErrors []error) {
+// validateSuccess checks a success scenario's result; lightbend is the text of
+// its Lightbend -expected.json, or nil when xx.hocon generated none.
+func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts map[string]*hocon.Config, finalName string, stepErrors []error, lightbend []byte) {
 	t.Helper()
 	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
 	rejectInapplicableExpect(t, id, sc)
@@ -510,29 +517,7 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 	if sc.Expect.IsResolved != nil && cfg.IsResolved() != *sc.Expect.IsResolved {
 		reportFailure(t, failIsResolved, "scenario %s: isResolved = %v, want %v", id, cfg.IsResolved(), *sc.Expect.IsResolved)
 	}
-	switch {
-	case sc.Expect.JSON == "":
-	case !cfg.IsResolved():
-		// The tree cannot be rendered, so the JSON expectation is not met
-		// (go.hocon#246): a failure, not a skip. The expectation is still
-		// checked first: a malformed one is a fixture error no gap absorbs.
-		expected, err := loadExpectedJSON(id)
-		if err != nil {
-			expected = []byte(sc.Expect.JSON)
-		}
-		if !json.Valid(expected) {
-			t.Errorf("scenario %s: expected JSON is not valid JSON: %s", id, expected)
-			return
-		}
-		reportFailure(t, failJSON, "scenario %s: json expected, but the config is unresolved", id)
-	default:
-		expectedJSON, err := loadExpectedJSON(id)
-		if err == nil {
-			compareJSON(t, id, expectedJSON, cfg)
-		} else {
-			compareJSONString(t, id, sc.Expect.JSON, cfg)
-		}
-	}
+	checkTree(t, id, sc, cfg, lightbend)
 	for _, g := range sc.Expect.Getter {
 		runGetter(t, id, cfg, g)
 	}
@@ -603,19 +588,76 @@ func categoryMatches(category string, err error) bool {
 	return false
 }
 
-func loadExpectedJSON(id string) ([]byte, error) {
-	entries, err := os.ReadDir(drExpectedDir)
-	if err != nil {
-		return nil, err
+// checkTree compares a success scenario's resolved tree with the tree it
+// expects (drExpectedTree), unless the scenario wants the config unresolved:
+// then there is none to compare (YAML json with isResolved: false is rejected
+// by rejectInapplicableExpect). It mirrors ts.hocon's successFailures (#272).
+func checkTree(t scenarioT, id string, sc yamlscenario.Scenario, cfg *hocon.Config, lightbend []byte) {
+	t.Helper()
+	if sc.Expect.IsResolved != nil && !*sc.Expect.IsResolved {
+		return
 	}
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, id+"-") || !strings.HasSuffix(name, "-expected.json") {
-			continue
+	tree, broken := drExpectedTree(t, id, sc, lightbend)
+	switch {
+	case broken:
+	case tree == nil && cfg.IsResolved():
+		// Nothing checks the resolved tree: a fixture fault, which no gap
+		// absorbs.
+		t.Errorf("scenario %s: a resolved success scenario with no Lightbend -expected.json and no YAML json: nothing checks its tree", id)
+	case tree == nil:
+	case !cfg.IsResolved():
+		// A tree is expected, so the config must be resolved, whether or not
+		// the scenario says isResolved: true (go.hocon#246): a failure, not a
+		// skip.
+		reportFailure(t, failJSON, "scenario %s: a tree is expected, but the config is unresolved", id)
+	default:
+		compareJSON(t, id, tree, cfg)
+	}
+}
+
+// drExpectedTree is the tree a success scenario expects: lightbend (the text
+// of its Lightbend -expected.json, nil when xx.hocon generated none) when
+// there is one, else the YAML json, as the xx.hocon deferred-resolution
+// README has it (ts, rs and py read it the same way), or nil when there is
+// neither. broken is true when the expectation is invalid JSON, or a file and
+// a YAML json that disagree (an xx.hocon fixture problem); it is reported
+// without a kind, so no gap absorbs it.
+func drExpectedTree(t scenarioT, id string, sc yamlscenario.Scenario, lightbend []byte) (tree []byte, broken bool) {
+	t.Helper()
+	inline := []byte(sc.Expect.JSON)
+	if lightbend != nil && !json.Valid(lightbend) {
+		t.Errorf("scenario %s: Lightbend's expected JSON is not valid JSON: %s", id, lightbend)
+		return nil, true
+	}
+	if sc.Expect.JSON != "" && !json.Valid(inline) {
+		t.Errorf("scenario %s: the YAML json is not valid JSON: %s", id, inline)
+		return nil, true
+	}
+	switch {
+	case lightbend != nil && sc.Expect.JSON != "":
+		if !drJSONEqual(lightbend, inline) {
+			t.Errorf("scenario %s: Lightbend's expected JSON and the YAML json differ (an xx.hocon fixture problem)\n file: %s\n yaml: %s",
+				id, lightbend, inline)
+			return nil, true
 		}
-		return os.ReadFile(filepath.Join(drExpectedDir, name))
+		return lightbend, false
+	case lightbend != nil:
+		return lightbend, false
+	case sc.Expect.JSON != "":
+		return inline, false
 	}
-	return nil, fmt.Errorf("no expected json for %s", id)
+	return nil, false
+}
+
+// readLightbendJSON is the text of the scenario's Lightbend
+// <stem>-expected.json in dir (the scenario file name without .yaml, matched
+// whole), or nil when xx.hocon generated none.
+func readLightbendJSON(dir, yamlPath string) ([]byte, error) {
+	data, err := os.ReadFile(filepath.Join(dir, strings.TrimSuffix(filepath.Base(yamlPath), ".yaml")+"-expected.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
 }
 
 func compareJSON(t scenarioT, id string, expectedRaw []byte, cfg *hocon.Config) {
@@ -629,20 +671,6 @@ func compareJSON(t scenarioT, id string, expectedRaw []byte, cfg *hocon.Config) 
 	}
 	if !drJSONEqual(expectedRaw, []byte(actualStr)) {
 		reportFailure(t, failJSON, "scenario %s: JSON mismatch\n want: %s\n got:  %s", id, string(expectedRaw), actualStr)
-	}
-}
-
-func compareJSONString(t scenarioT, id, expected string, cfg *hocon.Config) {
-	t.Helper()
-	actual, err := hocon.RenderJSON_ForTest(cfg)
-	if err != nil {
-		t.Fatalf("scenario %s: renderJSON: %v", id, err)
-	}
-	if !drJSONValid(t, id, []byte(expected), []byte(actual)) {
-		return
-	}
-	if !drJSONEqual([]byte(expected), []byte(actual)) {
-		reportFailure(t, failJSON, "scenario %s: in-YAML JSON mismatch\n want: %s\n got:  %s", id, expected, actual)
 	}
 }
 
