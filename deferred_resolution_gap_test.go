@@ -167,6 +167,10 @@ expect:
 		"overflowing tagged int":              strings.Replace(passing, "expectInt: 1 }", "expectInt: !!int 99999999999999999999 }", 1),
 		"scalar expectArray":                  strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: 1 }`, 1),
 		"block tagged expectInt":              strings.Replace(passing, `    - { path: "a", expectInt: 1 }`, "    - path: a\n      expectInt: !!int |-\n        1", 1),
+		"empty json":                          strings.Replace(passing, "isResolved: true", "isResolved: true\n  json: \"\"", 1),
+		"empty errorCategory":                 strings.Replace(passing, "isResolved: true", "isResolved: true\n  errorCategory: ''", 1),
+		"empty errorContains":                 strings.Replace(passing, "isResolved: true", "isResolved: true\n  errorContains: \"\"", 1),
+		"empty getter":                        strings.Replace(passing, "  getter:\n    - { path: \"a\", expectInt: 1 }\n", "  getter: []\n", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := recordScenario(t, "mut", writeScenario(t, dir, "mut.yaml", mutated), nil)
@@ -304,6 +308,13 @@ expect:
 	path := writeScenario(t, dir, "json.yaml", withJSON)
 	if failure, _ := verdictOf(t, path, isResolvedOnly); !strings.Contains(failure, "JSON (not expected for this gap): scenario zz01: json expected, but the config is unresolved") {
 		t.Fatalf("failure = %q, want the unresolved JSON reported", failure)
+	}
+	// A malformed expectation is a fixture error, not a JSON failure, so the
+	// gap does not absorb it.
+	malformed := writeScenario(t, dir, "bad.yaml", strings.Replace(withJSON, `'{"a":1}'`, `'{"a":'`, 1))
+	if failure, _ := verdictOf(t, malformed, knownGap{"stand-in", []failureKind{failIsResolved, failJSON}}); !strings.Contains(failure, "is not valid JSON") ||
+		!strings.Contains(failure, "failed for another reason") {
+		t.Fatalf("failure = %q, want the malformed expectation reported unabsorbed", failure)
 	}
 	both := knownGap{"stand-in", []failureKind{failIsResolved, failJSON}}
 	if failure, skip := verdictOf(t, path, both); failure != "" || skip == "" {

@@ -513,7 +513,16 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 	case sc.Expect.JSON == "":
 	case !cfg.IsResolved():
 		// The tree cannot be rendered, so the JSON expectation is not met
-		// (go.hocon#246): a failure, not a skip.
+		// (go.hocon#246): a failure, not a skip. The expectation is still
+		// checked first: a malformed one is a fixture error no gap absorbs.
+		expected, err := loadExpectedJSON(id)
+		if err != nil {
+			expected = []byte(sc.Expect.JSON)
+		}
+		if !json.Valid(expected) {
+			t.Errorf("scenario %s: expected JSON is not valid JSON: %s", id, expected)
+			return
+		}
 		reportFailure(t, failJSON, "scenario %s: json expected, but the config is unresolved", id)
 	default:
 		expectedJSON, err := loadExpectedJSON(id)

@@ -32,6 +32,10 @@ import (
 // key would be present and unchecked. For the same reason it rejects a null
 // getter entry (yaml.v3 drops it from the list), and a merge key (<<) anywhere
 // in the document (a merge could bring in a null this check does not see).
+//
+// An expect: key whose value is empty ("" for json, errorCategory and
+// errorContains, [] for getter) is rejected too: the decoded field reads as
+// unset, so the key would be present and unchecked.
 func Decode(data []byte) (Scenario, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
@@ -71,6 +75,9 @@ func rejectNullExpectations(root *yaml.Node) error {
 	if err := rejectNullValues(expect); err != nil {
 		return err
 	}
+	if err := rejectEmptyExpectations(expect); err != nil {
+		return err
+	}
 	if getter := mappingValue(expect, "getter"); getter != nil && getter.Kind == yaml.SequenceNode {
 		for _, entry := range getter.Content {
 			if e := deref(entry); isNull(e) {
@@ -79,6 +86,20 @@ func rejectNullExpectations(root *yaml.Node) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// rejectEmptyExpectations fails on an expect: key whose empty value would
+// decode as unset.
+func rejectEmptyExpectations(expect *yaml.Node) error {
+	for _, key := range []string{"json", "errorCategory", "errorContains"} {
+		if v := mappingValue(expect, key); v != nil && v.Kind == yaml.ScalarNode && v.Value == "" {
+			return fmt.Errorf("line %d: %s is empty", v.Line, key)
+		}
+	}
+	if v := mappingValue(expect, "getter"); v != nil && v.Kind == yaml.SequenceNode && len(v.Content) == 0 {
+		return fmt.Errorf("line %d: getter is empty", v.Line)
 	}
 	return nil
 }
