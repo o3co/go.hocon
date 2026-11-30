@@ -200,3 +200,46 @@ func TestFixtureGroupUnsidecarred(t *testing.T) {
 		}
 	}
 }
+
+// A corpus gap awaiting an xx.hocon PR, keyed by the stem the PR publishes:
+// absent (the case still under its -pending-step-b name), it is not yet
+// published, which neither passes nor fails; present, it holds like any gap.
+// Only a gap that awaits a PR may be unpublished.
+func TestCorpusGapAwaitingXX(t *testing.T) {
+	gaps := map[string]knownGap{"zz03-x": {"stand-in", []failureKind{failJSON}}}
+	awaiting := map[string]string{"zz03-x": "stand-in PR"}
+
+	t.Run("absent: not yet published", func(t *testing.T) {
+		g := syntheticGroup(t, map[string]string{"zz01-a.conf": "a = 1", "zz03-x-pending-step-b.conf": "c = 1"},
+			map[string]string{"zz01-a-expected.json": `{"a":1}`, "zz03-x-pending-step-b-expected.json": `{"c":2}`})
+		g.gaps = gaps
+		plan, err := planFixtureGroup(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(plan.unpublished, []string{"zz03-x"}) {
+			t.Fatalf("unpublished = %v, want [zz03-x]", plan.unpublished)
+		}
+		if stray := strayCorpusGaps(plan.unpublished, awaiting); len(stray) != 0 {
+			t.Errorf("stray = %v, want none: the gap awaits its PR", stray)
+		}
+		if stray := strayCorpusGaps(plan.unpublished, nil); !slices.Equal(stray, []string{"zz03-x"}) {
+			t.Errorf("stray = %v, want [zz03-x]: an unpublished gap that awaits no PR", stray)
+		}
+		runFixtureGroup(t, g) // a skip, not a "listed gap passes"
+	})
+
+	t.Run("present: an ordinary typed gap", func(t *testing.T) {
+		g := syntheticGroup(t, map[string]string{"zz01-a.conf": "a = 1", "zz03-x.conf": "c = 1"},
+			map[string]string{"zz01-a-expected.json": `{"a":1}`, "zz03-x-expected.json": `{"c":2}`})
+		g.gaps = gaps
+		plan, err := planFixtureGroup(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(plan.unpublished) != 0 || !slices.Equal(planStems(plan), []string{"zz01-a", "zz03-x"}) {
+			t.Fatalf("cases = %v, unpublished = %v, want zz03-x run", planStems(plan), plan.unpublished)
+		}
+		runFixtureGroup(t, g) // the gap holds: zz03-x fails with failJSON
+	})
+}

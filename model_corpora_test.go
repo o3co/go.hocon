@@ -700,6 +700,27 @@ type corpusFamilyGap struct {
 	notRun  bool
 }
 
+// corpusFailingPin is a family's failing records on one xx.hocon tree: how
+// many fail, and their corpusFailingDigest.
+type corpusFailingPin struct {
+	failing int
+	digest  string
+}
+
+// corpusGappedRecords are the records a family gap covers (those without a
+// record gap of their own), with their results.
+func corpusGappedRecords(recordGaps map[string]knownGap, recs []corpusRecord, results [][]corpusFailure) ([]corpusRecord, [][]corpusFailure) {
+	var gapped []corpusRecord
+	var gappedResults [][]corpusFailure
+	for i, rec := range recs {
+		if _, ok := recordGaps[rec.name]; !ok {
+			gapped = append(gapped, rec)
+			gappedResults = append(gappedResults, results[i])
+		}
+	}
+	return gapped, gappedResults
+}
+
 // corpusFailingLines are the family's failing records, each written
 // "name: kinds", sorted: what corpusFailingDigest pins, and what a digest
 // mismatch lists so the change can be read against the previous list.
@@ -732,7 +753,9 @@ var corpusRecordGaps = map[string]knownGap{}
 // ported yet (the stacks it keeps, its getters on a kept result, its cycle
 // and undefined-substitution outcomes, its concatenation joins). Each entry:
 // every kind the family's failing records fail with, how many fail, and the
-// digest of which fail with which kinds (corpusFailingDigest).
+// digest of which fail with which kinds (corpusFailingDigest). The counts
+// and digests are those on the xx.hocon#188 tree (window step (b)); for the
+// families #188 changes, corpusPreStepB pins the tree before it.
 var corpusFamilyGaps = map[string]corpusFamilyGap{
 	"concat-join-set/armed":             {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, "", true},
 	"concat-join-set/duplicate":         {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, "", true},
@@ -742,19 +765,45 @@ var corpusFamilyGaps = map[string]corpusFamilyGap{
 	"concat-join-set/precedence":        {knownGap{corpusPortGap, []failureKind{failErrorExpected, failGetter, failKeptForm, failKeptWeight}}, 519, "aa900f3e0350d7fd", false},
 	"concat-join-set/restriction":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 888, "b39614852bcc88a7", false},
 	"concat-join-set/rule0":             {knownGap{corpusPortGap, []failureKind{failErrorExpected, failJSON, failGetter, failKeptForm, failKeptWeight}}, 546, "c3485c0e1ad06d9b", false},
-	"sibling-set/i1-lazy-merge":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 343, "5dce7c5b3be55ecd", false},
-	"sibling-set/i10-deep-path":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 354, "587e5d1f9bf3b0dc", false},
-	"sibling-set/i2-restricted-overlay": {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 431, "7d39e7f189bd242a", false},
+	"sibling-set/i1-lazy-merge":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 319, "316b96e7b079256d", false},
+	"sibling-set/i10-deep-path":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 373, "891023ab9af1b4c1", false},
+	"sibling-set/i2-restricted-overlay": {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 432, "f56001053c00072c", false},
 	"sibling-set/i3-look-back":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 373, "26b958f3a422f7d9", false},
-	"sibling-set/i4-memo-journal":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 374, "9d76b4b2ebb9420c", false},
-	"sibling-set/i5-patch":              {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 408, "fa8f5f2cf3554076", false},
-	"sibling-set/i6-overlay-keys":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 367, "2121ae66510e7139", false},
-	"sibling-set/i7-carries":            {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 425, "9edba96a3037faef", false},
+	"sibling-set/i4-memo-journal":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 375, "282a20c4bd1cc911", false},
+	"sibling-set/i5-patch":              {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 408, "2e69690efd82f08b", false},
+	"sibling-set/i6-overlay-keys":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 355, "fcbbaa4be6a2226b", false},
+	"sibling-set/i7-carries":            {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 424, "d48dbbd11d2f63ca", false},
 	"sibling-set/i8-parse-writes":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 217, "8536ea480838b252", false},
-	"sibling-set/i9-self-fold":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 343, "87025f3f28282e4c", false},
-	"sibling-set/j10-document-list":     {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 766, "7f57079d75feba92", false},
-	"sibling-set/ts249":                 {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 3932, "bcfeb33ed905f158", false},
+	"sibling-set/i9-self-fold":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 343, "64f0f54d2f2f551e", false},
+	"sibling-set/j10-document-list":     {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 765, "4eafc3112871c458", false},
+	"sibling-set/ts249":                 {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 3971, "5d2449731491aa2e", false},
 }
+
+// corpusPreStepB pins, by family, the failing records on an xx.hocon tree
+// from before o3co/xx.hocon#188 (window step (b), E23 rule 1: 496 records of
+// these families change their expected outcome), where corpusFamilyGaps pins
+// them on the #188 tree. Until #188 merges, CI fetches either tree, so each
+// of these families matches exactly one of its two pins, and all of them the
+// same tree (TestModelCorpora); any other set of failing records fails the
+// run. Remove this table once #188 merges.
+var corpusPreStepB = map[string]corpusFailingPin{
+	"sibling-set/i1-lazy-merge":         {343, "5dce7c5b3be55ecd"},
+	"sibling-set/i10-deep-path":         {354, "587e5d1f9bf3b0dc"},
+	"sibling-set/i2-restricted-overlay": {431, "7d39e7f189bd242a"},
+	"sibling-set/i4-memo-journal":       {374, "9d76b4b2ebb9420c"},
+	"sibling-set/i5-patch":              {408, "fa8f5f2cf3554076"},
+	"sibling-set/i6-overlay-keys":       {367, "2121ae66510e7139"},
+	"sibling-set/i7-carries":            {425, "9edba96a3037faef"},
+	"sibling-set/i9-self-fold":          {343, "87025f3f28282e4c"},
+	"sibling-set/j10-document-list":     {766, "7f57079d75feba92"},
+	"sibling-set/ts249":                 {3932, "bcfeb33ed905f158"},
+}
+
+// The two trees a family with a corpusPreStepB pin can match.
+const (
+	corpusTreePreStepB = "pre-step-(b) (xx.hocon#188 not merged)"
+	corpusTreeStepB    = "step (b) (xx.hocon#188)"
+)
 
 // corpusPortGap: the failures of a family go.hocon runs.
 const corpusPortGap = "pending the o3co/xx.hocon#67 window port (docs/resolution-model.md): go.hocon resolves these " +
@@ -831,6 +880,7 @@ func TestModelCorpora(t *testing.T) {
 	}
 	names := map[string]string{}
 	families := map[string]bool{}
+	trees := map[string][]string{} // tree → the families with a corpusPreStepB pin that match it
 	for _, set := range want {
 		dir := filepath.Join(modelCorporaDir, set)
 		shards, err := corpusShards(dir)
@@ -850,8 +900,17 @@ func TestModelCorpora(t *testing.T) {
 				}
 				names[r.name] = set + "/" + shard
 			}
-			t.Run(family, func(t *testing.T) { runCorpusFamily(t, family, recs) })
+			t.Run(family, func(t *testing.T) {
+				if tree := runCorpusFamily(t, family, recs); tree != "" {
+					t.Logf("the failing records match the %s tree", tree)
+					trees[tree] = append(trees[tree], family)
+				}
+			})
 		}
+	}
+	if len(trees) > 1 {
+		t.Errorf("the fetched corpora mix xx.hocon trees: %s match the %s tree, %s the %s tree — fetch one commit with `make testdata`",
+			strings.Join(trees[corpusTreePreStepB], ", "), corpusTreePreStepB, strings.Join(trees[corpusTreeStepB], ", "), corpusTreeStepB)
 	}
 	for name := range corpusRecordGaps {
 		if _, ok := names[name]; !ok {
@@ -863,9 +922,17 @@ func TestModelCorpora(t *testing.T) {
 			t.Errorf("known gap %s names no published family — fix or remove the entry", family)
 		}
 	}
+	for family := range corpusPreStepB {
+		if g, ok := corpusFamilyGaps[family]; !ok || g.notRun {
+			t.Errorf("corpusPreStepB pins %s, which has no family gap that runs — fix or remove the entry", family)
+		}
+	}
 }
 
-func runCorpusFamily(t *testing.T, family string, recs []corpusRecord) {
+// runCorpusFamily runs a family and judges it against its gaps. For a family
+// with a corpusPreStepB pin that passes the judgement, it returns the tree
+// the family matched; otherwise "".
+func runCorpusFamily(t *testing.T, family string, recs []corpusRecord) string {
 	fgap, gapped := corpusFamilyGaps[family]
 	if gapped && fgap.notRun {
 		if err := checkGapEntry(fgap.knownGap); err != nil {
@@ -881,14 +948,35 @@ func runCorpusFamily(t *testing.T, family string, recs []corpusRecord) {
 	if gapped {
 		gap = &fgap
 	}
-	for _, p := range corpusFamilyProblems(family, gap, corpusRecordGaps, recs, results) {
+	var pre *corpusFailingPin
+	if pin, ok := corpusPreStepB[family]; ok {
+		pre = &pin
+	}
+	problems := corpusFamilyProblems(family, gap, pre, corpusRecordGaps, recs, results)
+	for _, p := range problems {
 		t.Error(p)
 	}
+	if gap == nil || pre == nil || len(problems) > 0 {
+		return ""
+	}
+	return corpusFamilyTree(pre, corpusRecordGaps, recs, results)
+}
+
+// corpusFamilyTree is the tree a family's failing records match: the
+// pre-step-(b) tree when their digest is the family's corpusPreStepB pin
+// (pre), else the step (b) tree.
+func corpusFamilyTree(pre *corpusFailingPin, recordGaps map[string]knownGap, recs []corpusRecord, results [][]corpusFailure) string {
+	if pre != nil && corpusFailingDigest(corpusGappedRecords(recordGaps, recs, results)) == pre.digest {
+		return corpusTreePreStepB
+	}
+	return corpusTreeStepB
 }
 
 // corpusFamilyProblems judges a family's results against its gaps: nil when
-// every record passes or fails exactly as a gap says.
-func corpusFamilyProblems(family string, fgap *corpusFamilyGap, recordGaps map[string]knownGap, recs []corpusRecord, results [][]corpusFailure) []string {
+// every record passes or fails exactly as a gap says. pre is the family's
+// corpusPreStepB pin, or nil: with it, the failing records may match either
+// the family gap's pin or pre.
+func corpusFamilyProblems(family string, fgap *corpusFamilyGap, pre *corpusFailingPin, recordGaps map[string]knownGap, recs []corpusRecord, results [][]corpusFailure) []string {
 	var out []string
 	if fgap != nil {
 		if err := checkGapEntry(fgap.knownGap); err != nil {
@@ -934,20 +1022,23 @@ func corpusFamilyProblems(family string, fgap *corpusFamilyGap, recordGaps map[s
 	if failing == 0 {
 		return append(out, fmt.Sprintf("%s: listed as a known gap but every record passes — remove the entry (%s)", family, fgap.reason))
 	}
-	if failing != fgap.failing {
-		out = append(out, fmt.Sprintf("%s: known gap says %d records fail, %d do — update the count (%s)", family, fgap.failing, failing, fgap.reason))
-	}
-	var gapped []corpusRecord
-	var gappedResults [][]corpusFailure
-	for i, rec := range recs {
-		if _, ok := recordGaps[rec.name]; !ok {
-			gapped = append(gapped, rec)
-			gappedResults = append(gappedResults, results[i])
+	gapped, gappedResults := corpusGappedRecords(recordGaps, recs, results)
+	// The pin to match: the corpusPreStepB pin on the pre-step-(b) tree, else
+	// the family gap's own.
+	pin, pinned := corpusFailingPin{fgap.failing, fgap.digest}, fgap.digest
+	d := corpusFailingDigest(gapped, gappedResults)
+	if pre != nil {
+		if d == pre.digest {
+			pin = *pre
 		}
+		pinned = fmt.Sprintf("%s on the %s tree, %s on the %s tree", fgap.digest, corpusTreeStepB, pre.digest, corpusTreePreStepB)
 	}
-	if d := corpusFailingDigest(gapped, gappedResults); d != fgap.digest {
+	if failing != pin.failing {
+		out = append(out, fmt.Sprintf("%s: known gap says %d records fail, %d do — update the count (%s)", family, pin.failing, failing, fgap.reason))
+	}
+	if d != pin.digest {
 		out = append(out, fmt.Sprintf("%s: the failing records changed (digest %s, now %s, %d records): a record started or stopped failing, or fails with other kinds — update the entry (%s); they are now:\n%s",
-			family, fgap.digest, d, failing, fgap.reason, strings.Join(corpusFailingLines(gapped, gappedResults), "\n")))
+			family, pinned, d, failing, fgap.reason, strings.Join(corpusFailingLines(gapped, gappedResults), "\n")))
 	}
 	var closed []string
 	for k := range listed {
@@ -1057,7 +1148,7 @@ func TestModelCorporaGuards(t *testing.T) {
 	two := []corpusRecord{{name: "f_0001"}, {name: "f_0002"}}
 	failed := [][]corpusFailure{{{failJSON, "d"}}, nil}
 	fg := &corpusFamilyGap{knownGap: knownGap{"synthetic", []failureKind{failJSON}}, failing: 1, digest: corpusFailingDigest(two, failed)}
-	if p := corpusFamilyProblems("f", fg, nil, two, failed); len(p) != 0 {
+	if p := corpusFamilyProblems("f", fg, nil, nil, two, failed); len(p) != 0 {
 		t.Errorf("problems = %q", p)
 	}
 	for _, c := range []struct {
@@ -1075,11 +1166,29 @@ func TestModelCorporaGuards(t *testing.T) {
 		// The same record fails with another set of listed kinds.
 		{&corpusFamilyGap{knownGap: knownGap{"synthetic", []failureKind{failJSON, failGetter}}, failing: 1, digest: fg.digest}, [][]corpusFailure{{{failJSON, "d"}, {failGetter, "d"}}, nil}, "the failing records changed"},
 	} {
-		if p := strings.Join(corpusFamilyProblems("f", c.gap, nil, two, c.results), "\n"); !strings.Contains(p, c.want) {
+		if p := strings.Join(corpusFamilyProblems("f", c.gap, nil, nil, two, c.results), "\n"); !strings.Contains(p, c.want) {
 			t.Errorf("problems = %q, want %q", p, c.want)
 		}
 	}
-	if p := corpusFamilyProblems("f", nil, map[string]knownGap{"f_0002": {"synthetic", []failureKind{failJSON}}}, two, failed); len(p) != 2 || !strings.Contains(p[1], "f_0002: listed as a known gap but passes") {
+	// A family with a pre-step-(b) pin matches either pin, and nothing else.
+	pre := [][]corpusFailure{nil, {{failJSON, "d"}}}
+	pin := &corpusFailingPin{1, corpusFailingDigest(two, pre)}
+	for _, c := range []struct {
+		results [][]corpusFailure
+		tree    string
+	}{{failed, corpusTreeStepB}, {pre, corpusTreePreStepB}} {
+		if p := corpusFamilyProblems("f", fg, pin, nil, two, c.results); len(p) != 0 {
+			t.Errorf("%s tree: problems = %q", c.tree, p)
+		}
+		if got := corpusFamilyTree(pin, nil, two, c.results); got != c.tree {
+			t.Errorf("tree = %q, want %q", got, c.tree)
+		}
+	}
+	if p := strings.Join(corpusFamilyProblems("f", fg, pin, nil, two, [][]corpusFailure{{{failJSON, "d"}}, {{failJSON, "d"}}}), "\n"); !strings.Contains(p, "known gap says 1 records fail, 2 do") ||
+		!strings.Contains(p, "the failing records changed (digest "+fg.digest+" on the "+corpusTreeStepB+" tree, "+pin.digest+" on the "+corpusTreePreStepB+" tree, now ") {
+		t.Errorf("neither tree: problems = %q", p)
+	}
+	if p := corpusFamilyProblems("f", nil, nil, map[string]knownGap{"f_0002": {"synthetic", []failureKind{failJSON}}}, two, failed); len(p) != 2 || !strings.Contains(p[1], "f_0002: listed as a known gap but passes") {
 		t.Errorf("problems = %q", p)
 	}
 
