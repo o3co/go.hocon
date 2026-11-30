@@ -149,7 +149,7 @@ func TestFixtureCategory(t *testing.T) {
 		{"no error", nil, catNone},
 		{"syntax", parseErr("a = {"), catParse},
 		{"undefined", resolveErr("a = ${missing}"), catResolve},
-		{"self-reference, no prior", resolveErr("a = ${a}"), catResolve},
+		{"self-reference, no prior", resolveErr("a = ${a}"), catCycle},
 		{"cycle", resolveErr("a = ${b}\nb = ${a}"), catCycle},
 		{"concatenation of kinds", resolveErr("a = [1]\nb = ${a} x"), catType},
 		{"array at file root", parseErr("[1, 2]"), catType},

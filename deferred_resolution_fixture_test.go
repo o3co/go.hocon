@@ -60,44 +60,14 @@ var errorContainsSkip = map[string]string{
 // is "not yet published": reported as a skip, neither a pass nor a fail. It
 // becomes an ordinary typed gap once `make testdata` fetches the fixture.
 var drKnownGaps = map[string]knownGap{
-	// a = ${a} with no prior value is a cycle (resolution-model §6.2,
-	// E23-am3); go.hocon reports it as an undefined substitution.
-	"dr06": {selfRefCycleGap, []failureKind{failErrorCategory}},
-	"dr31": {xx139KnownGap, []failureKind{failJSON}},
-	"dr32": {xx139KnownGap, []failureKind{failJSON}},
-	// Kept merge stacks (resolution-model §3.4 / J7, §8.2): a lookup through
-	// a stack that keeps an unresolved entry. Reader first or last, the key
-	// present, absent, raw, aliased, copied or in a list; go resolves where
-	// the window fails NotResolved, and misses the key dr40 finds.
-	"dr36": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr37": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr38": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr39": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr40": {keptStackKnownGap, []failureKind{failIsResolved, failIntGetter, failIntDecode}},
-	"dr41": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr42": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr43": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr44": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr45": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr46": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr47": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	"dr48": {keptStackKnownGap, []failureKind{failErrorExpected}},
-	// A cycle through a kept stack, broken in document order (E23); go
-	// resolves where the window fails NotResolved.
-	"dr51": {keptCycleOrderKnownGap, []failureKind{failErrorExpected}},
-	"dr52": {keptCycleOrderKnownGap, []failureKind{failErrorExpected}},
-	// Pending merges and kept stacks under allowUnresolved (resolution-model
-	// §1.3, §3.2 W2, §4.4, §5.5, §8.2): go resolves what the window keeps
-	// (dr54, dr56, dr57), reports a concatenation TypeError where the window
-	// fails NotResolved (dr55, dr58, dr60), and fails the resolve where the
-	// window keeps the concatenation (dr61). dr59 passes.
-	"dr54": {xx167KnownGap, []failureKind{failIsResolved, failGetter}},
-	"dr55": {xx167KnownGap, []failureKind{failErrorCategory}},
-	"dr56": {xx167KnownGap, []failureKind{failIsResolved}},
-	"dr57": {xx167KnownGap, []failureKind{failIsResolved}},
-	"dr58": {xx167KnownGap, []failureKind{failErrorCategory}},
-	"dr60": {xx167KnownGap, []failureKind{failErrorCategory}},
-	"dr61": {xx167KnownGap, []failureKind{failStepError}},
+	// Getters on a kept result (resolution-model §8.2): what the resolver
+	// keeps it now keeps as the window does, but a getter there does not
+	// answer yet as §8.2 says.
+	"dr50": {drGetterGap, []failureKind{failGetter}},
+	"dr54": {drGetterGap, []failureKind{failGetter, failIntGetter, failIntDecode}},
+	"dr56": {drGetterGap, []failureKind{failGetter, failIntGetter, failIntDecode}},
+	"dr57": {drGetterGap, []failureKind{failGetter, failIntGetter, failIntDecode}},
+	"dr61": {drGetterGap, []failureKind{failGetter}},
 	// Number strings read through the typed number getters and the typed
 	// decode (xx.hocon#172). Where go differs from Lightbend's reading,
 	// go.hocon#243 ports it: the integer getter rejects the whole-valued "1.0"
@@ -123,31 +93,14 @@ var drKnownGaps = map[string]knownGap{
 // only while its failure reports this error, so one that starts failing with
 // another error fails the run instead of passing as the same gap. Every pin
 // belongs to a drKnownGaps entry (TestDeferredResolutionGapEntries).
-var drGapPins = map[string]string{
-	"dr06": `error category = "ResolveError" (*hocon.ResolveError resolve error at path "a": unresolved self-referential substitution)`,
-}
-
-const selfRefCycleGap = "resolution-model §6.2 (E23-am3, o3co/xx.hocon#67 window): a self-reference with " +
-	"no prior value (a = ${a}) is a cycle, CycleError; go.hocon reports an unresolved substitution " +
-	"(ResolveError) — pending go window port"
+var drGapPins = map[string]string{}
 
 const goWindowPortGap = "go.hocon#243: pending go window port"
 
 const xx171Gap = "pending xx.hocon#171"
 
-const xx167KnownGap = "xx.hocon#167: pending go window port"
-
-const keptCycleOrderKnownGap = "o3co/xx.hocon#67 (resolution-model §8.2, §11; E23): a cycle through a kept " +
-	"merge stack is broken in document order and fails NotResolved, independent of key names — " +
-	"implemented by the resolution layer (o3co/xx.hocon#67 window); py: o3co/py.hocon#79"
-
-const keptStackKnownGap = "o3co/xx.hocon#146 (resolution-model §3.4, J7, §8.2): a lookup through a kept " +
-	"merge stack walks its entries from the top and stops at a value that ignores fallbacks, or fails " +
-	"NotResolved at a kept unresolved entry — implemented by the resolution layer (o3co/xx.hocon#67 window)"
-
-const xx139KnownGap = "o3co/xx.hocon#139 (resolution-model §8.3): a cycle of optionals across a " +
-	"nested withFallback nests both fields instead of keeping the nested value in the receiver's " +
-	"field only — fixed by the resolution layer (o3co/xx.hocon#67 window); py: o3co/py.hocon#67"
+const drGetterGap = "pending go-B's getter contract (resolution-model §8.2): a getter on a " +
+	"result that keeps unresolved values does not yet answer as the reference model does"
 
 func TestDeferredResolutionFixtures(t *testing.T) {
 	// The guard: a missing or empty fetch fails here. runDRFixtures itself

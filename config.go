@@ -63,8 +63,13 @@ func isHoconWS(r rune) bool {
 // ErrNotResolved (Get*E return it; Get*Option return None).
 // All *Config values are safe for concurrent read access.
 type Config struct {
-	root              *resolver.ObjectVal
-	resolved          bool
+	root     *resolver.ObjectVal
+	resolved bool
+	// tree is the unresolved source tree, kept while the Config is not
+	// resolved, so a later Resolve / WithFallback / ResolveWith starts over
+	// from it (root is its values as they stand now, each unresolved one a
+	// resolver.Kept).
+	tree              *resolver.Tree
 	parseBaseDir      string // base directory for relative include re-runs (unused in v1)
 	originDescription string // E12 ParseOptions.OriginDescription
 }
@@ -74,15 +79,28 @@ func newConfig(obj *resolver.ObjectVal) *Config {
 	return &Config{root: obj, resolved: true}
 }
 
-// newUnresolvedConfig wraps an ObjectVal that may contain placeholders.
-// Computes the resolved flag by checking the tree once.
-func newUnresolvedConfig(obj *resolver.ObjectVal, baseDir, originDescription string) *Config {
-	return &Config{
-		root:              obj,
-		resolved:          !resolver.ContainsPlaceholders(obj),
+// newTreeConfig wraps an unresolved tree: its values as they stand, and the
+// tree itself while anything in it is not resolved.
+func newTreeConfig(tree *resolver.Tree, baseDir, originDescription string) *Config {
+	c := &Config{
+		root:              tree.PendingView(),
+		resolved:          tree.IsResolved(),
 		parseBaseDir:      baseDir,
 		originDescription: originDescription,
 	}
+	if !c.resolved {
+		c.tree = tree
+	}
+	return c
+}
+
+// sourceTree is the tree a merge or a resolve starts from: the unresolved
+// source while there is one, else the resolved values.
+func (c *Config) sourceTree() *resolver.Tree {
+	if c.tree != nil {
+		return c.tree
+	}
+	return resolver.TreeFromObject(c.root)
 }
 
 // ── path resolution ──────────────────────────────────────────────
@@ -1108,7 +1126,8 @@ func (c *Config) Resolve(opts ResolveOptions) (*Config, error) {
 			originDescription: c.originDescription,
 		}, nil
 	}
-	res, err := resolver.ResolveTree(c.root, resolver.Options{
+	tree := c.sourceTree()
+	res, err := resolver.ResolveTree(tree, resolver.Options{
 		BaseDir:              c.parseBaseDir,
 		UseSystemEnvironment: opts.UseSystemEnvironment(),
 		AllowUnresolved:      opts.AllowUnresolved(),
@@ -1120,12 +1139,16 @@ func (c *Config) Resolve(opts ResolveOptions) (*Config, error) {
 		}
 		return nil, wrapped
 	}
-	return &Config{
+	out := &Config{
 		root:              res.Root,
 		resolved:          !resolver.ContainsPlaceholders(res.Root),
 		parseBaseDir:      c.parseBaseDir,
 		originDescription: c.originDescription,
-	}, nil
+	}
+	if !out.resolved {
+		out.tree = tree
+	}
+	return out, nil
 }
 
 // filterByReceiverShape walks `resolved` and keeps only keys/paths that
@@ -1188,13 +1211,13 @@ func (c *Config) ResolveWith(source *Config, opts ResolveOptions) (*Config, erro
 		}, nil
 	}
 	// Capture receiver's shape (the pre-merge tree) for recursive filtering.
-	shape := c.root
+	receiver := c.sourceTree()
+	shape := receiver.KeyShape()
 	// Merge source as fallback (lookup-only effect) then resolve.
-	var mergeWith *resolver.ObjectVal
+	merged := receiver
 	if source != nil {
-		mergeWith = source.root
+		merged = resolver.MergeTrees(receiver, resolver.TreeFromObject(source.root))
 	}
-	merged := resolver.MergeUnresolved(c.root, mergeWith)
 	res, err := resolver.ResolveTree(merged, resolver.Options{
 		BaseDir:              c.parseBaseDir,
 		UseSystemEnvironment: opts.UseSystemEnvironment(),
@@ -1218,12 +1241,16 @@ func (c *Config) ResolveWith(source *Config, opts ResolveOptions) (*Config, erro
 		}
 		return nil, wrapped
 	}
-	return &Config{
+	out := &Config{
 		root:              filtered,
 		resolved:          !resolver.ContainsPlaceholders(filtered),
 		parseBaseDir:      c.parseBaseDir,
 		originDescription: c.originDescription,
-	}, nil
+	}
+	if !out.resolved {
+		out.tree = receiver
+	}
+	return out, nil
 }
 
 // ── renderJSON ────────────────────────────────────────────────────
@@ -1438,11 +1465,10 @@ func (c *Config) WithFallback(fallback *Config) *Config {
 	if fallback == nil || fallback.root == nil {
 		return c
 	}
-	merged := resolver.MergeUnresolved(c.root, fallback.root)
-	return &Config{
-		root:              merged,
-		resolved:          c.resolved && fallback.resolved && !resolver.ContainsPlaceholders(merged),
-		parseBaseDir:      c.parseBaseDir,
-		originDescription: c.originDescription,
-	}
+	// Merges the source trees (§8.3): after a partial resolve, the result
+	// starts over from the source, so a path that had resolved reads as
+	// unresolved again until the next Resolve, which gives the same final
+	// values.
+	merged := resolver.MergeTrees(c.sourceTree(), fallback.sourceTree())
+	return newTreeConfig(merged, c.parseBaseDir, c.originDescription)
 }

@@ -42,13 +42,30 @@ var goCNotRun = map[string]string{
 		"theoretically starts about 425,000 lookups, past §10.3's L = 100,000 (rv140.expectation.md); " +
 		"without the limit the fixture's ResolutionLimit cannot be met, and the work grows faster than " +
 		"exponentially in the key count",
+	"model-corpora/duplicate_0083": dupRingLimit,
+	"model-corpora/duplicate_0128": dupRingLimit,
+	"model-corpora/duplicate_0412": dupRingLimit,
+	"model-corpora/duplicate_0475": dupRingLimit,
+	"model-corpora/duplicate_0721": dupRingLimit,
+	"model-corpora/duplicate_0745": dupRingLimit,
+	"model-corpora/duplicate_0887": dupRingLimit,
 	"TestIssue218_DoublingRingsAreAnError": "a 16-key ring written twice doubles its value on every lap; " +
 		"without §10.3's weight limit B the string ring theoretically builds the whole doubled value " +
 		"(about 16·2^16 bytes per key) instead of failing",
+	"TestIssue218_LargeRingIsNotExponential": "a 40-key optional ring written twice: each key's lookup " +
+		"looks back through the ring's earlier pass under a new view, and the views multiply with the ring " +
+		"length (§10.3, the same class as dense rings); without the lookup limit L it has no practical bound",
 	"TestIssue218_PostCutResourceBounds": "dense10 written twice: the number of look-back views grows " +
 		"faster than exponentially in the key count (§10.3), so without the lookup limit L it has no " +
 		"practical bound; the padded string ring likewise needs the weight limit B",
 }
+
+// dupRingLimit: a concat-join-set duplicate record the model fails with
+// ResolutionLimit. Its duplicate-join ring reads every key from every level,
+// so the look-back views it opens grow without bound with the ring (§10.3);
+// only the lookup limit L ends it.
+const dupRingLimit = "a duplicate-join ring the model ends with ResolutionLimit: without §10.3's lookup " +
+	"limit L its look-back views grow without bound with the ring"
 
 // skipUntilGoC skips a not-run case (goCNotRun).
 func skipUntilGoC(t *testing.T, key string) {

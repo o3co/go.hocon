@@ -235,150 +235,19 @@ func TestXXCorpusFixtures(t *testing.T) {
 	}
 }
 
-// corpusGaps are the corpus cases go.hocon does not pass yet, by group. All
-// are in the resolver-window groups go has not ported (o3co/xx.hocon#67):
-// the table is the port's checklist. The kind is the case's one outcome:
-// failErrorExpected (an .error case that loads), failStepError (a JSON case
-// that fails to load) or failJSON (it loads, to another value).
+// corpusGaps are the corpus cases go.hocon does not pass yet, by group: the
+// §10.3 limits go-C ports after the resolver window (goc_limits_test.go), and
+// a parser bug. The kind is the case's one outcome: failErrorExpected (an
+// .error case that loads), failStepError (a JSON case that fails to load) or
+// failJSON (it loads, to another value).
 var corpusGaps = map[string]map[string]knownGap{
-	"resolution-model": { // 101
-		"rv001": {xx67WindowGap, []failureKind{failStepError}},
-		"rv002": {xx67WindowGap, []failureKind{failStepError}},
-		"rv003": {xx67WindowGap, []failureKind{failStepError}},
-		"rv004": {xx67WindowGap, []failureKind{failStepError}},
-		"rv008": {xx67WindowGap, []failureKind{failStepError}},
-		"rv009": {xx67WindowGap, []failureKind{failStepError}},
-		"rv010": {xx67WindowGap, []failureKind{failStepError}},
-		"rv012": {xx67WindowGap, []failureKind{failStepError}},
-		"rv013": {xx67WindowGap, []failureKind{failStepError}},
-		"rv014": {xx67WindowGap, []failureKind{failJSON}},
-		"rv015": {xx67WindowGap, []failureKind{failJSON}},
-		"rv016": {xx67WindowGap, []failureKind{failStepError}},
-		"rv017": {xx67WindowGap, []failureKind{failStepError}},
-		"rv018": {xx67WindowGap, []failureKind{failJSON}},
-		"rv020": {xx67WindowGap, []failureKind{failJSON}},
-		"rv022": {xx67WindowGap, []failureKind{failStepError}},
-		"rv023": {xx67WindowGap, []failureKind{failStepError}},
-		"rv024": {xx67WindowGap, []failureKind{failStepError}},
-		"rv025": {xx67WindowGap, []failureKind{failStepError}},
-		"rv026": {xx67WindowGap, []failureKind{failStepError}},
-		"rv027": {xx67WindowGap, []failureKind{failStepError}},
-		"rv030": {xx67WindowGap, []failureKind{failStepError}},
-		"rv031": {xx67WindowGap, []failureKind{failStepError}},
-		"rv032": {xx67WindowGap, []failureKind{failStepError}},
-		"rv033": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv034": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv036": {xx67WindowGap, []failureKind{failStepError}},
-		"rv037": {xx67WindowGap, []failureKind{failStepError}},
-		"rv042": {xx67WindowGap, []failureKind{failStepError}},
-		"rv043": {xx67WindowGap, []failureKind{failStepError}},
-		"rv044": {xx67WindowGap, []failureKind{failStepError}},
-		"rv047": {xx67WindowGap, []failureKind{failStepError}},
-		"rv048": {xx67WindowGap, []failureKind{failStepError}},
-		"rv049": {xx67WindowGap, []failureKind{failStepError}},
-		"rv052": {xx67WindowGap, []failureKind{failStepError}},
-		"rv053": {xx67WindowGap, []failureKind{failStepError}},
-		"rv054": {xx67WindowGap, []failureKind{failStepError}},
-		"rv057": {xx67WindowGap, []failureKind{failJSON}},
-		"rv058": {xx67WindowGap, []failureKind{failJSON}},
-		"rv063": {xx67WindowGap, []failureKind{failStepError}},
-		"rv064": {xx67WindowGap, []failureKind{failStepError}},
-		"rv070": {xx67WindowGap, []failureKind{failStepError}},
-		"rv072": {xx67WindowGap, []failureKind{failJSON}},
-		"rv073": {xx67WindowGap, []failureKind{failJSON}},
-		"rv075": {xx67WindowGap, []failureKind{failStepError}},
-		"rv078": {xx67WindowGap, []failureKind{failStepError}},
-		"rv089": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv095": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv096": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv097": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv098": {xx67WindowGap, []failureKind{failStepError}},
-		"rv100": {xx67WindowGap, []failureKind{failStepError}},
-		"rv101": {xx67WindowGap, []failureKind{failStepError}},
-		"rv102": {xx67WindowGap, []failureKind{failStepError}},
-		"rv103": {xx67WindowGap, []failureKind{failStepError}},
-		"rv104": {xx67WindowGap, []failureKind{failStepError}},
-		"rv105": {xx67WindowGap, []failureKind{failStepError}},
-		"rv106": {xx67WindowGap, []failureKind{failStepError}},
-		"rv107": {xx67WindowGap, []failureKind{failStepError}},
-		"rv111": {xx67WindowGap, []failureKind{failStepError}},
-		"rv112": {xx67WindowGap, []failureKind{failStepError}},
-		"rv113": {xx67WindowGap, []failureKind{failJSON}},
-		"rv114": {xx67WindowGap, []failureKind{failStepError}},
-		"rv115": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv116": {xx67WindowGap, []failureKind{failStepError}},
-		"rv117": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv118": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv121": {xx188StepBGap, []failureKind{failStepError}},
-		"rv122": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv123": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv124": {xx67WindowGap, []failureKind{failStepError}},
-		"rv126": {xx67WindowGap, []failureKind{failJSON}},
-		"rv129": {xx67WindowGap, []failureKind{failStepError}},
-		"rv131": {xx67WindowGap, []failureKind{failStepError}},
-		"rv132": {xx67WindowGap, []failureKind{failJSON}},
-		"rv133": {xx67WindowGap, []failureKind{failJSON}},
-		"rv134": {xx67WindowGap, []failureKind{failJSON}},
-		"rv135": {xx67WindowGap, []failureKind{failJSON}},
-		"rv137": {xx67WindowGap, []failureKind{failJSON}},
-		"rv138": {xx67WindowGap, []failureKind{failJSON}},
-		"rv141": {xx67WindowGap, []failureKind{failJSON}},
+	"resolution-model": {
 		"rv142": {goCLimitsGap, []failureKind{failErrorExpected}},
-		"rv145": {xx67WindowGap, []failureKind{failJSON}},
-		"rv146": {xx67WindowGap, []failureKind{failJSON}},
 		"rv147": {goCLimitsGap, []failureKind{failErrorExpected}},
 		// rv148 and rv149 fail at parse, before resolution starts (xx.hocon#134),
 		// not for a window reason; pinned to that error (corpusGapPins).
 		"rv148": {xx134Gap, []failureKind{failStepError}},
 		"rv149": {xx134Gap, []failureKind{failNotLimit}},
-		"rv150": {xx67WindowGap, []failureKind{failJSON}},
-		"rv151": {xx67WindowGap, []failureKind{failJSON}},
-		"rv153": {xx67WindowGap, []failureKind{failJSON}},
-		"rv154": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv155": {xx67WindowGap, []failureKind{failJSON}},
-		"rv158": {xx67WindowGap, []failureKind{failStepError}},
-		"rv159": {xx67WindowGap, []failureKind{failStepError}},
-		"rv160": {xx67WindowGap, []failureKind{failJSON}},
-		"rv162": {xx67WindowGap, []failureKind{failStepError}},
-		"rv164": {xx67WindowGap, []failureKind{failJSON}},
-		"rv166": {xx67WindowGap, []failureKind{failStepError}},
-		"rv167": {xx67WindowGap, []failureKind{failStepError}},
-		"rv168": {xx67WindowGap, []failureKind{failStepError}},
-		"rv169": {xx67WindowGap, []failureKind{failErrorExpected}},
-	},
-	"resolve-memo": { // 2
-		"rm01": {xx125WindowGap, []failureKind{failStepError}},
-		"rm03": {xx125WindowGap, []failureKind{failStepError}},
-	},
-	"stack-override": { // 3
-		"so01": {xx125WindowGap, []failureKind{failStepError}},
-		"so03": {xx125WindowGap, []failureKind{failStepError}},
-		"so04": {xx125WindowGap, []failureKind{failStepError}},
-	},
-	"subst-removed-target": { // 23
-		"rq01": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq02": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq03": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq04": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq05": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq06": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq07": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq08": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq09": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq10": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq11": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq12": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq13": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq14": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq15": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq16": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq29": {xx123Gap, []failureKind{failErrorExpected}},
-		"rq30": {xx123Gap, []failureKind{failJSON}},
-		"rq31": {xx123Gap, []failureKind{failJSON}},
-		"rq32": {xx123Gap, []failureKind{failJSON}},
-		"rq33": {xx123Gap, []failureKind{failJSON}},
-		"rq37": {xx123Gap, []failureKind{failStepError}},
-		"rq40": {xx123Gap, []failureKind{failErrorExpected}},
 	},
 }
 
@@ -403,21 +272,6 @@ const xx134Gap = "o3co/xx.hocon#134: go.hocon rejects a valid \\uXXXX surrogate-
 	"string (ParseError \"invalid unicode escape: surrogate codepoint\") before resolution starts, so the " +
 	"o3co-limit case rv149 fails with that instead of its resolution-limit error, and rv148 does not load — " +
 	"a parser fix, not the window port"
-
-const xx67WindowGap = "resolution-model (o3co/xx.hocon#67, #125–#128 window): merge stacks, " +
-	"look-back views, restricted lookup, memo and the interim cycle rule — pending go window port"
-
-const xx188StepBGap = "window step (b), o3co/xx.hocon#188 (resolution-model §6.3, E23 rule 1): in the cycle " +
-	"${?b} → b = ${a.y} → a, the optional ${?b} gives MISSING (a = {y: 1}, b = 1), where go.hocon raises " +
-	"an unresolved substitution; port pending"
-
-const xx125WindowGap = "o3co/xx.hocon#67 / #125 window step (a): resolved values memoized per value " +
-	"instance, not per path (resolve-memo), and a stack that re-enters its own object (E23, " +
-	"stack-override) — pending go window port"
-
-const xx123Gap = "S13.10 (o3co/xx.hocon#123): a required substitution whose target an undefined " +
-	"optional removed resolves silently instead of failing; the -pending-125 and -window cases need " +
-	"the #125 merge stacks too — pending go window port (o3co/xx.hocon#67)"
 
 // TestInternalRunnerGroupSidecars runs the full sidecar check on the two
 // groups whose dedicated runner sits in an internal package and asserts only

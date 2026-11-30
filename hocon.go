@@ -115,7 +115,7 @@ func parseWithOptions(input, filePath string, opts ParseOptions) (*Config, error
 		}
 		return nil, wrapped
 	}
-	return newUnresolvedConfig(tree, baseDir, opts.OriginDescription()), nil
+	return newTreeConfig(tree, baseDir, opts.OriginDescription()), nil
 }
 
 func dirOf(path string) string {
@@ -129,6 +129,21 @@ func dirOf(path string) string {
 
 func wrapResolveError(err error) error {
 	if re, ok := err.(*resolver.ResolveError); ok {
+		switch re.Kind {
+		case resolver.KindParse:
+			return &ParseError{Message: re.Message, Line: re.Line, Col: re.Col, FilePath: re.FilePath}
+		case resolver.KindNotResolved:
+			// resolution-model §8.2: a lookup that met a value kept
+			// unresolved; errors.Is(err, ErrNotResolved) detects it.
+			return &ResolveError{
+				Message:  re.Message,
+				Path:     re.Path,
+				Line:     re.Line,
+				Col:      re.Col,
+				FilePath: re.FilePath,
+				Cause:    ErrNotResolved,
+			}
+		}
 		return &ResolveError{
 			Message:  re.Message,
 			Path:     re.Path,

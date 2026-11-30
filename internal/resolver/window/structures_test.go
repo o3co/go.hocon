@@ -186,7 +186,25 @@ func TestRestViewsMemo(t *testing.T) {
 
 func one() Val { return num("1") }
 
-// The depth guard and the result depth check.
+// IsResolved on a list walks its items without touching them, and caches
+// the verdict.
+func TestListResolvedLeavesItems(t *testing.T) {
+	inner := NewLst([]Val{one()}, true)
+	l := NewLst([]Val{one(), inner, NewLst([]Val{inner}, true)}, true)
+	if !IsResolved(l) || l.res != yes || inner.res != yes {
+		t.Fatalf("resolved list: %v %v %v", IsResolved(l), l.res, inner.res)
+	}
+	if len(l.Items) != 3 || l.Items[1] != inner {
+		t.Fatalf("the walk changed the list's items: %v", l.Items)
+	}
+	open := NewLst([]Val{one(), NewSubst(Path{"a"}, false, 0, false, 0, 0, nil)}, false)
+	if IsResolved(open) || open.res != no {
+		t.Fatalf("a list holding a substitution: %v %v", IsResolved(open), open.res)
+	}
+}
+
+// The depth guard: the walks' nesting, what a substitution splices in, and
+// the lazy chain of what is returned.
 func TestGuard(t *testing.T) {
 	var g guard
 	for i := 0; i < stackBound; i++ {
@@ -198,22 +216,46 @@ func TestGuard(t *testing.T) {
 	if err := g.enter(Path{"a"}); !errors.As(err, &e) || e.Kind != KindDepth {
 		t.Fatalf("past stackBound: %v", err)
 	}
-	g.leave()
-	var v Val = num("1")
-	for i := 0; i <= MaxDepth; i++ {
-		v = NewLst([]Val{v}, true)
-	}
-	if err := CheckDepth(obj("deep", v)); !errors.As(err, &e) || e.Kind != KindDepth {
-		t.Fatalf("a result deeper than MaxDepth: %v", err)
-	}
-	if err := CheckDepth(obj("a", num("1"))); err != nil {
+	g.leave(nil)
+	if err := g.enter(Path{"a", "b"}); err != nil {
 		t.Fatal(err)
+	}
+	// Three lists, one of them inside a concatenation, which joins at its
+	// own level: height 3, and 4 with the object around them.
+	var v Val = NewLst([]Val{NewLst([]Val{one()}, true)}, true)
+	v = NewLst([]Val{NewConcat([]Val{v, NewLst(nil, true)}, nil, 0, 0)}, true)
+	if h := g.height(v); h != 3 {
+		t.Fatalf("height %d, want 3", h)
+	}
+	if h := g.height(obj("x", v)); h != 4 {
+		t.Fatalf("height %d, want 4", h)
+	}
+	g.depth = stackBound - 3
+	if err := g.splice(v); err != nil {
+		t.Fatalf("a splice that reaches the bound: %v", err)
+	}
+	g.depth = stackBound - 2
+	if err := g.splice(v); !errors.As(err, &e) || e.Kind != KindDepth || e.Path != "a.b" {
+		t.Fatalf("a splice past the bound, at the innermost slot: %v", err)
+	}
+	// A patch of a patch of an overlay: an accessor reads through three.
+	var o Object = NewPatch(NewPatch(newOverlay([]Object{obj("a", one())}, nil), "b", nil), "c", nil)
+	if d := o.lazyDepth(); d != 3 {
+		t.Fatalf("lazy depth %d, want 3", d)
+	}
+	g.depth = stackBound - 3
+	if err := g.returned(o); err != nil {
+		t.Fatalf("a chain that reaches the bound: %v", err)
+	}
+	g.depth = stackBound - 2
+	if err := g.returned(o); !errors.As(err, &e) || e.Kind != KindDepth {
+		t.Fatalf("a chain past the bound: %v", err)
 	}
 }
 
 type fakeIncluder struct{ tree Object }
 
-func (f fakeIncluder) Include(*parser.IncludeNode) (Object, error) { return f.tree, nil }
+func (f fakeIncluder) Include(*parser.IncludeNode, int) (Object, error) { return f.tree, nil }
 
 func buildText(t *testing.T, src string, inc Includer) (*Obj, error) {
 	t.Helper()
@@ -221,7 +263,7 @@ func buildText(t *testing.T, src string, inc Includer) (*Obj, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Build(ast, inc)
+	return Build(ast, inc, 0)
 }
 
 // §2.2 writes, += and includes; §2.3 parse errors.

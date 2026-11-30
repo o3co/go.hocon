@@ -122,6 +122,8 @@ type Lst struct {
 	id    uint64
 	Items []Val
 	Built bool
+	// res caches IsResolved: a list's items never change once it is made.
+	res tri
 }
 
 // NewLst is a new list.
@@ -284,6 +286,9 @@ type Object interface {
 	Inert() bool
 
 	knownInert() tri
+	// lazyDepth is how many lazy objects an accessor reads through below
+	// this one (guard): 0 for a plain object.
+	lazyDepth() int
 	setInert(bool)
 	frozen() bool
 }
@@ -389,6 +394,8 @@ func (o *Obj) Carrying() iter.Seq[string] {
 	}
 	return sliceSeq(o.c.carl)
 }
+
+func (o *Obj) lazyDepth() int { return 0 }
 
 func (o *Obj) knownInert() tri {
 	if o.frz {
@@ -504,12 +511,15 @@ type Patch struct {
 	fields *FieldMap
 	keys   []string
 	c      objCache
+	lazy   int
 }
 
 // NewPatch is a new patch.
 func NewPatch(base Object, key string, field *Slot) *Patch {
-	return &Patch{id: nextID(), Base: base, Key: key, Field: field}
+	return &Patch{id: nextID(), Base: base, Key: key, Field: field, lazy: base.lazyDepth() + 1}
 }
+
+func (p *Patch) lazyDepth() int { return p.lazy }
 
 func (p *Patch) ID() uint64   { return p.id }
 func (p *Patch) Flag() bool   { return p.Base.Flag() }
@@ -792,12 +802,10 @@ func IsResolved(v Val) bool {
 	case *Scalar:
 		return true
 	case *Lst:
-		for _, i := range x.Items {
-			if !IsResolved(i) {
-				return false
-			}
+		if x.res == unknown {
+			resolvedWalk(x.Items, x)
 		}
-		return true
+		return x.res == yes
 	case Object:
 		return x.IsResolved()
 	}
@@ -808,7 +816,6 @@ func IsResolved(v Val) bool {
 // objects and lists. A lazy object answers for itself. When the answer is
 // yes, every frozen plain object on the way is resolved too and remembers it.
 func resolvedTree(root *Obj) bool {
-	var seen []*Obj
 	var todo []Val
 	for _, k := range root.fields.Keys {
 		s := root.fields.M[k]
@@ -817,6 +824,38 @@ func resolvedTree(root *Obj) bool {
 		}
 		todo = append(todo, s.Stack.Top())
 	}
+	return resolvedWalk(todo, nil)
+}
+
+// resolvedWalk reports whether every value in todo is resolved, walking
+// iteratively. When every value is, each frozen object and each list it
+// walked is recorded as resolved; otherwise only owner (the list whose items
+// todo are) is recorded as not.
+func resolvedWalk(start []Val, owner *Lst) bool {
+	// A private stack: start may be a list's own items.
+	todo := append([]Val(nil), start...)
+	var seen []*Obj
+	var lists []*Lst
+	verdict := func(ok bool) bool {
+		if !ok {
+			if owner != nil {
+				owner.res = no
+			}
+			return false
+		}
+		for _, o := range seen {
+			if o.frz {
+				o.c.res = yes
+			}
+		}
+		for _, l := range lists {
+			l.res = yes
+		}
+		if owner != nil {
+			owner.res = yes
+		}
+		return true
+	}
 	for len(todo) > 0 {
 		v := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
@@ -824,12 +863,19 @@ func resolvedTree(root *Obj) bool {
 		case *Scalar:
 			continue
 		case *Lst:
+			switch x.res {
+			case yes:
+				continue
+			case no:
+				return verdict(false)
+			}
+			lists = append(lists, x)
 			todo = append(todo, x.Items...)
 			continue
 		case *Obj:
 			if x.frz && x.c.res != unknown {
 				if x.c.res == no {
-					return false
+					return verdict(false)
 				}
 				continue
 			}
@@ -837,25 +883,20 @@ func resolvedTree(root *Obj) bool {
 			for _, k := range x.fields.Keys {
 				s := x.fields.M[k]
 				if s.Stack.Len() != 1 {
-					return false
+					return verdict(false)
 				}
 				todo = append(todo, s.Stack.Top())
 			}
 			continue
 		case Object:
 			if !x.IsResolved() {
-				return false
+				return verdict(false)
 			}
 			continue
 		}
-		return false // a substitution, a concatenation, a partial stack
+		return verdict(false) // a substitution, a concatenation, a partial stack
 	}
-	for _, o := range seen {
-		if o.frz {
-			o.c.res = yes
-		}
-	}
-	return true
+	return verdict(true)
 }
 
 // IsInert (§10.2 item 9): a value that folding under itself cannot change,

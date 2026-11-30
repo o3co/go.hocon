@@ -21,8 +21,11 @@ import (
 // Includer loads what an include directive names, as a finished tree (built
 // and frozen with Build and Freeze). internal/resolver implements it: the
 // files, the packages and .properties are its business, not the model's.
+// level is how many objects and lists hold the include site (not counting
+// the root): the included tree nests from there (go.hocon#233), so its
+// builder starts at level.
 type Includer interface {
-	Include(inc *parser.IncludeNode) (Object, error)
+	Include(inc *parser.IncludeNode, level int) (Object, error)
 }
 
 type builder struct {
@@ -30,36 +33,45 @@ type builder struct {
 }
 
 // Build is the tree of one document (an included file is built on its own,
-// from its own root). The tree is not frozen yet: the caller freezes it
-// (Freeze) once it is complete.
-func Build(ast *parser.ObjectNode, inc Includer) (*Obj, error) {
+// from its own root, at the level of its include site; a document at 0). The
+// tree is not frozen yet: the caller freezes it (Freeze) once it is complete.
+func Build(ast *parser.ObjectNode, inc Includer, level int) (*Obj, error) {
 	b := &builder{inc: inc}
-	return b.body(ast, nil, 0)
+	return b.body(ast, nil, 0, level)
 }
 
 // depth counts the lists the parser is inside; the value of a += counts as
-// one (§2.3, Lightbend ConfigParser.java:275 arrayCount).
+// one (§2.3, Lightbend ConfigParser.java:275 arrayCount). level counts the
+// objects and lists that hold the value being built, from the document's
+// root through every include site: a container past MaxDepth is an error
+// (go.hocon#233). Within one document the parser has already held it to
+// the same bound; an include site adds its level to the included file's.
 
-func (b *builder) body(ast *parser.ObjectNode, path Path, depth int) (*Obj, error) {
+func (b *builder) body(ast *parser.ObjectNode, path Path, depth, level int) (*Obj, error) {
 	obj := NewObj(nil, false, false)
 	for i := range ast.Fields {
-		if err := b.applyField(obj, &ast.Fields[i], path, depth); err != nil {
+		if err := b.applyField(obj, &ast.Fields[i], path, depth, level); err != nil {
 			return nil, err
 		}
 	}
 	return obj, nil
 }
 
-func (b *builder) applyField(obj *Obj, f *parser.FieldNode, path Path, depth int) error {
+func (b *builder) applyField(obj *Obj, f *parser.FieldNode, path Path, depth, level int) error {
 	if len(f.Key) == 0 {
 		if inc, ok := f.Value.(*parser.IncludeNode); ok {
-			return b.include(obj, inc, path, depth)
+			return b.include(obj, inc, path, depth, level)
 		}
 		return nil
 	}
 	keys := Path(f.Key)
 	full := joinPath(path, keys...)
 	line, col := f.Pos()
+	// Each key before the last implies an object.
+	level += len(keys) - 1
+	if level > MaxDepth {
+		return tooDeep(line, col)
+	}
 	var v Val
 	if f.Append {
 		if depth > 0 { // §2.3 [LB ConfigParser.java:262-276]
@@ -67,7 +79,10 @@ func (b *builder) applyField(obj *Obj, f *parser.FieldNode, path Path, depth int
 				Message: "'+=' is not supported inside a list value (Lightbend: += does not work nested inside a list)"}
 		}
 		// §2.2: `k += v` is `k = ${?k} [v]`, with k's full path in this file.
-		item, err := b.value(f.Value, full, depth+1)
+		if level+1 > MaxDepth {
+			return tooDeep(line, col)
+		}
+		item, err := b.value(f.Value, full, depth+1, level+1)
 		if err != nil {
 			return err
 		}
@@ -75,7 +90,7 @@ func (b *builder) applyField(obj *Obj, f *parser.FieldNode, path Path, depth int
 			full, line, col)
 	} else {
 		var err error
-		v, err = b.value(f.Value, full, depth)
+		v, err = b.value(f.Value, full, depth, level)
 		if err != nil {
 			return err
 		}
@@ -84,8 +99,8 @@ func (b *builder) applyField(obj *Obj, f *parser.FieldNode, path Path, depth int
 	return nil
 }
 
-func (b *builder) include(obj *Obj, inc *parser.IncludeNode, path Path, depth int) error {
-	included, err := b.inc.Include(inc)
+func (b *builder) include(obj *Obj, inc *parser.IncludeNode, path Path, depth, level int) error {
+	included, err := b.inc.Include(inc, level)
 	if err != nil {
 		return err
 	}
@@ -113,15 +128,18 @@ func scalarType(t string) ScalarType {
 	return ScalarString
 }
 
-func (b *builder) value(n parser.Node, path Path, depth int) (Val, error) {
+func (b *builder) value(n parser.Node, path Path, depth, level int) (Val, error) {
 	switch x := n.(type) {
 	case *parser.ScalarNode:
 		// A parser-inserted separator is unquoted whitespace (§1.3 rule 3).
 		return NewScalar(x.Raw, scalarType(x.ValueType), x.Quoted && !x.Separator), nil
 	case *parser.ArrayNode:
+		if level+1 > MaxDepth {
+			return nil, tooDeep(x.Pos())
+		}
 		items := make([]Val, 0, len(x.Elements))
 		for _, e := range x.Elements {
-			v, err := b.value(e, path, depth+1)
+			v, err := b.value(e, path, depth+1, level+1)
 			if err != nil {
 				return nil, err
 			}
@@ -129,7 +147,10 @@ func (b *builder) value(n parser.Node, path Path, depth int) (Val, error) {
 		}
 		return NewLst(items, false), nil
 	case *parser.ObjectNode:
-		return b.body(x, path, depth)
+		if level+1 > MaxDepth {
+			return nil, tooDeep(x.Pos())
+		}
+		return b.body(x, path, depth, level+1)
 	case *parser.SubstNode:
 		segs := x.Segments.Segments
 		p := make(Path, len(segs))
@@ -138,7 +159,7 @@ func (b *builder) value(n parser.Node, path Path, depth int) (Val, error) {
 		}
 		return NewSubst(p, x.Optional, 0, x.Segments.ListSuffix, x.Line(), x.Col(), nil), nil
 	case *parser.ConcatNode:
-		return b.concat(x, path, depth)
+		return b.concat(x, path, depth, level)
 	}
 	line, col := 0, 0
 	if p, ok := n.(interface{ Pos() (int, int) }); ok {
@@ -150,7 +171,7 @@ func (b *builder) value(n parser.Node, path Path, depth int) (Val, error) {
 // concat is §1.4: whitespace between two pieces is kept only when neither
 // neighbour is an object or a list; adjacent pieces that are neither a
 // substitution nor a concatenation are joined now.
-func (b *builder) concat(n *parser.ConcatNode, path Path, depth int) (Val, error) {
+func (b *builder) concat(n *parser.ConcatNode, path Path, depth, level int) (Val, error) {
 	var pieces []Val
 	for i, node := range n.Nodes {
 		if s, ok := node.(*parser.ScalarNode); ok && s.Separator {
@@ -174,7 +195,7 @@ func (b *builder) concat(n *parser.ConcatNode, path Path, depth int) (Val, error
 				continue
 			}
 		}
-		v, err := b.value(node, path, depth)
+		v, err := b.value(node, path, depth, level)
 		if err != nil {
 			return nil, err
 		}

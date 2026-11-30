@@ -25,7 +25,7 @@ const (
 	// KindNotResolved is a lookup that met a value kept unresolved (§8.2,
 	// J7), or a pending merge next to a list (§8.2).
 	KindNotResolved
-	// KindDepth is the depth guard (depth.go): nesting the resolver will not
+	// KindDepth is the depth guard (guard.go): nesting the resolver will not
 	// follow. Not a §10.3 limit (go-C).
 	KindDepth
 )

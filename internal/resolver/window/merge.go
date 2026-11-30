@@ -192,12 +192,19 @@ type Overlay struct {
 	krefN  int
 	fields *FieldMap
 	c      objCache
+	lazy   int
 }
 
 func newOverlay(layers []Object, flag *bool) *Overlay {
-	return &Overlay{id: nextID(), back: append([]Object(nil), layers...), setFlag: flag,
+	o := &Overlay{id: nextID(), back: append([]Object(nil), layers...), setFlag: flag,
 		cache: map[string]*Slot{}}
+	for _, l := range layers {
+		o.lazy = max(o.lazy, l.lazyDepth()+1)
+	}
+	return o
 }
+
+func (o *Overlay) lazyDepth() int { return o.lazy }
 
 func (o *Overlay) ID() uint64   { return o.id }
 func (o *Overlay) frozen() bool { return true }
@@ -251,6 +258,7 @@ func (o *Overlay) Flag() bool {
 // overlay still owns it (§3.2 W5: one overlay per walk).
 func (o *Overlay) appendLayer(l Object) {
 	o.back = append(o.back, l)
+	o.lazy = max(o.lazy, l.lazyDepth()+1)
 	o.changed()
 }
 
@@ -258,6 +266,7 @@ func (o *Overlay) appendLayer(l Object) {
 // overlay still owns it (consolidate).
 func (o *Overlay) pushTop(l Object) {
 	o.front = append(o.front, l)
+	o.lazy = max(o.lazy, l.lazyDepth()+1)
 	o.changed()
 }
 
@@ -888,4 +897,75 @@ func consolidate(pieces []Val, atParse bool, line, col int) ([]Val, error) {
 		}
 	}
 	return out, nil
+}
+
+// WithFallback is §8.3 withFallback: the receiver's root on top of the
+// fallback's, by the §2.1 rules, with the receiver's keys first at every
+// merged level (§11 J4). The result is frozen.
+func WithFallback(receiver, fb Object) Object {
+	m := fallback([]Val{receiver}, []Val{fb}, false, true)
+	out := m[0].(Object)
+	Freeze(out)
+	return out
+}
+
+// WrittenWeight is the written-out weight of v (resolution-model §10.3): a
+// scalar 1 + ⌊UTF-8 bytes / 16⌋, a list 1 + its items, an object 1 + every
+// entry of every field (a field that keeps several entries adds them all), a value
+// kept unresolved 1 + each piece or entry it keeps, a kept substitution 1. A
+// §5.5 result is weighed as its base wherever the weigher reaches it
+// directly. Used for the kept forms of the model corpora; go-C's §10.3
+// weigher charges by the same rule.
+func WrittenWeight(v Val) int {
+	switch x := v.(type) {
+	case *Scalar:
+		return 1 + len(x.Raw)/16
+	case *Lst:
+		n := 1
+		for _, it := range x.Items {
+			n += WrittenWeight(it)
+		}
+		return n
+	case *Substituted:
+		return WrittenWeight(x.Base)
+	case Object:
+		n := 1
+		for _, k := range x.FieldKeys() {
+			for _, e := range x.GetField(k).Stack.E() {
+				n += WrittenWeight(e)
+			}
+		}
+		return n
+	case *Subst:
+		return 1
+	case *Concat:
+		n := 1
+		for _, p := range x.Pieces {
+			n += WrittenWeight(p)
+		}
+		return n
+	case *Unresolved:
+		switch {
+		case x.Pieces != nil:
+			n := 1
+			for _, p := range x.Pieces {
+				n += WrittenWeight(p)
+			}
+			return n
+		case x.Stack != nil:
+			n := 1
+			for _, e := range x.Stack {
+				n += WrittenWeight(e)
+			}
+			return n
+		}
+		return 1
+	case *Partial:
+		n := 1
+		for _, e := range x.Stack {
+			n += WrittenWeight(e)
+		}
+		return n
+	}
+	return 1
 }

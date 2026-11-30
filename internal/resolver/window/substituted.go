@@ -35,10 +35,13 @@ type Substituted struct {
 	cache  map[string]*Slot
 	fields *FieldMap
 	res    tri
+	inert  tri
+	lazy   int
 }
 
 func newSubstituted(base Object, s *Subst, path Path) *Substituted {
-	return &Substituted{id: nextID(), Base: base, Subst: s, Path: path, cache: map[string]*Slot{}}
+	return &Substituted{id: nextID(), Base: base, Subst: s, Path: path, cache: map[string]*Slot{},
+		lazy: base.lazyDepth() + 1}
 }
 
 func (x *Substituted) ID() uint64   { return x.id }
@@ -112,6 +115,7 @@ func (x *Substituted) IsResolved() bool {
 func (x *Substituted) UnresolvedKeys() iter.Seq[string] { return x.Base.UnresolvedKeys() }
 func (x *Substituted) Carries() bool                    { return false }
 func (x *Substituted) Carrying() iter.Seq[string]       { return func(func(string) bool) {} }
-func (x *Substituted) knownInert() tri                  { return unknown }
-func (x *Substituted) setInert(bool)                    {}
+func (x *Substituted) lazyDepth() int                   { return x.lazy }
+func (x *Substituted) knownInert() tri                  { return x.inert }
+func (x *Substituted) setInert(b bool)                  { x.inert = triOf(b) }
 func (x *Substituted) Inert() bool                      { return objectInert(x) }
