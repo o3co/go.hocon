@@ -21,6 +21,8 @@ package hocon_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +62,16 @@ const corpusBudget = 5 * time.Second
 
 // ── order-preserving JSON ─────────────────────────────────────────────
 
-// readOrderedJSON reads one JSON value, each object a resolver.KeptObject
+// jsonField is one key of a jsonObject, in order.
+type jsonField struct {
+	Key   string
+	Value any
+}
+
+// jsonObject is a JSON object, its keys in order.
+type jsonObject []jsonField
+
+// readOrderedJSON reads one JSON value, each object a jsonObject
 // with its keys in order (the order of a value's keys is an outcome,
 // resolution-model §8.3), each number a json.Number. A duplicate key fails.
 func readOrderedJSON(data []byte) (any, error) {
@@ -95,7 +106,7 @@ func readJSONValue(dec *json.Decoder) (any, error) {
 			_, err := dec.Token()
 			return out, err
 		}
-		out := resolver.KeptObject{}
+		out := jsonObject{}
 		seen := map[string]bool{}
 		for dec.More() {
 			kt, err := dec.Token()
@@ -111,7 +122,7 @@ func readJSONValue(dec *json.Decoder) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, resolver.KeptField{Key: k, Value: v})
+			out = append(out, jsonField{Key: k, Value: v})
 		}
 		_, err := dec.Token()
 		return out, err
@@ -129,7 +140,7 @@ func showJSON(v any) string {
 
 func writeJSON(b *strings.Builder, v any) {
 	switch t := v.(type) {
-	case resolver.KeptObject:
+	case jsonObject:
 		b.WriteByte('{')
 		for i, f := range t {
 			if i > 0 {
@@ -170,7 +181,7 @@ func writeJSON(b *strings.Builder, v any) {
 	}
 }
 
-func objGet(o resolver.KeptObject, k string) (any, bool) {
+func objGet(o jsonObject, k string) (any, bool) {
 	for _, f := range o {
 		if f.Key == k {
 			return f.Value, true
@@ -179,7 +190,7 @@ func objGet(o resolver.KeptObject, k string) (any, bool) {
 	return nil, false
 }
 
-func objKeys(o resolver.KeptObject) []string {
+func objKeys(o jsonObject) []string {
 	keys := make([]string, len(o))
 	for i, f := range o {
 		keys[i] = f.Key
@@ -187,7 +198,7 @@ func objKeys(o resolver.KeptObject) []string {
 	return keys
 }
 
-func sameKeySet(o resolver.KeptObject, want ...string) bool {
+func sameKeySet(o jsonObject, want ...string) bool {
 	got := objKeys(o)
 	sort.Strings(got)
 	sort.Strings(want)
@@ -206,12 +217,12 @@ func clip(s string) string {
 // corpusRecord is one record: its document and each mode's expected outcome.
 type corpusRecord struct {
 	name, family, document string
-	modes                  map[string]resolver.KeptObject
+	modes                  map[string]jsonObject
 }
 
 // corpusModeProblems says what is wrong with a mode's expected outcome.
 func corpusModeProblems(mode string, v any) []string {
-	o, ok := v.(resolver.KeptObject)
+	o, ok := v.(jsonObject)
 	if !ok {
 		return []string{mode + " is not an object"}
 	}
@@ -245,12 +256,12 @@ func corpusModeProblems(mode string, v any) []string {
 		problems = append(problems, "allowUnresolved: keptWeight is not an integer")
 	}
 	g, _ := objGet(o, "getters")
-	getters, ok := g.(resolver.KeptObject)
+	getters, ok := g.(jsonObject)
 	if !ok {
 		return append(problems, "allowUnresolved: getters is not an object")
 	}
 	for _, f := range getters {
-		e, isObj := f.Value.(resolver.KeptObject)
+		e, isObj := f.Value.(jsonObject)
 		ok := isObj && len(e) == 1
 		if ok {
 			switch e[0].Key {
@@ -285,7 +296,7 @@ func readCorpusRecord(set, family, line string) (corpusRecord, []string) {
 	if err != nil {
 		return corpusRecord{}, []string{"not JSON: " + err.Error()}
 	}
-	r, ok := v.(resolver.KeptObject)
+	r, ok := v.(jsonObject)
 	if !ok {
 		return corpusRecord{}, []string{"not a JSON object"}
 	}
@@ -308,7 +319,7 @@ func readCorpusRecord(set, family, line string) (corpusRecord, []string) {
 			problems = append(problems, fmt.Sprintf("missing field %q", f))
 		}
 	}
-	rec := corpusRecord{family: family, modes: map[string]resolver.KeptObject{}}
+	rec := corpusRecord{family: family, modes: map[string]jsonObject{}}
 	name, _ := objGet(r, "name")
 	if rec.name, ok = name.(string); !ok {
 		problems = append(problems, "name is not a string")
@@ -323,7 +334,7 @@ func readCorpusRecord(set, family, line string) (corpusRecord, []string) {
 	for _, mode := range corpusModes {
 		if m, ok := objGet(r, mode); ok {
 			problems = append(problems, corpusModeProblems(mode, m)...)
-			rec.modes[mode], _ = m.(resolver.KeptObject)
+			rec.modes[mode], _ = m.(jsonObject)
 		}
 	}
 	return rec, problems
@@ -422,10 +433,139 @@ func corpusCategory(err error) string {
 		case strings.HasPrefix(m, "cannot concatenate "):
 			return "TypeError"
 		case m == "substitution cycle too complex to resolve", strings.HasPrefix(m, "resolved value too large: "):
-			return "ResolutionLimit" // go.hocon's own bounds on a resolve
+			// go.hocon's own bounds on a resolve: its resolution-limit class,
+			// though they do not fire where the model's §10.3 limits do.
+			return "ResolutionLimit"
 		}
 	}
 	return ""
+}
+
+// corpusScalar is a scalar as JSON writes it: a number as an int64 or a
+// float64 (its text when it is neither), a boolean, nil, or the string.
+func corpusScalar(s *resolver.ScalarVal) any {
+	switch s.Type {
+	case resolver.ScalarNumber:
+		if i, err := strconv.ParseInt(s.Raw, 10, 64); err == nil {
+			return i
+		}
+		if f, err := strconv.ParseFloat(s.Raw, 64); err == nil {
+			return f
+		}
+		return s.Raw
+	case resolver.ScalarBoolean:
+		return s.Raw == "true"
+	case resolver.ScalarNull:
+		return nil
+	}
+	return s.Raw
+}
+
+// corpusValue is a resolved value as JSON, keys in order and as written (the
+// strict `value`).
+func corpusValue(v resolver.Val) any {
+	switch t := v.(type) {
+	case *resolver.ObjectVal:
+		out := jsonObject{}
+		for _, k := range t.Keys() {
+			e, _ := t.Get(k)
+			out = append(out, jsonField{Key: k, Value: corpusValue(e)})
+		}
+		return out
+	case *resolver.ArrayVal:
+		out := make([]any, len(t.Elements))
+		for i, e := range t.Elements {
+			out[i] = corpusValue(e)
+		}
+		return out
+	case *resolver.ScalarVal:
+		return corpusScalar(t)
+	}
+	return jsonObject{{Key: "$other", Value: fmt.Sprintf("%T", v)}}
+}
+
+// corpusKeptForm is go.hocon's kept form of v in the corpora's encoding
+// (README "keptForm"): a substitution kept unresolved is {"$subst":
+// "${a.b}"} ("${?a.b}" when optional), a kept concatenation {"$concat":
+// [pieces]}, and a key that starts with "$" gets one more. go.hocon keeps one
+// entry per key, so it never writes "$stack" or "$merge". Anything else is
+// {"$other": its type}.
+func corpusKeptForm(v resolver.Val) any {
+	if path, optional, ok := resolver.KeptSubst(v); ok {
+		opt := ""
+		if optional {
+			opt = "?"
+		}
+		return jsonObject{{Key: "$subst", Value: "${" + opt + strings.Join(path, ".") + "}"}}
+	}
+	if pieces, ok := resolver.KeptConcat(v); ok {
+		out := make([]any, len(pieces))
+		for i, p := range pieces {
+			out[i] = corpusKeptForm(p)
+		}
+		return jsonObject{{Key: "$concat", Value: out}}
+	}
+	switch t := v.(type) {
+	case *resolver.ObjectVal:
+		out := jsonObject{}
+		for _, k := range t.Keys() {
+			e, _ := t.Get(k)
+			key := k
+			if strings.HasPrefix(k, "$") {
+				key = "$" + k
+			}
+			out = append(out, jsonField{Key: key, Value: corpusKeptForm(e)})
+		}
+		return out
+	case *resolver.ArrayVal:
+		out := make([]any, len(t.Elements))
+		for i, e := range t.Elements {
+			out[i] = corpusKeptForm(e)
+		}
+		return out
+	case *resolver.ScalarVal:
+		return corpusScalar(t)
+	}
+	return jsonObject{{Key: "$other", Value: fmt.Sprintf("%T", v)}}
+}
+
+// corpusKeptWeight is the written-out weight of go.hocon's kept form by the
+// corpora's rule (README "keptWeight", resolution-model §10.3): a scalar 1 +
+// ⌊UTF-8 bytes of its text / 16⌋, a list 1 + its items, an object 1 + its
+// fields, a kept concatenation 1 + its pieces, a kept substitution 1.
+// go.hocon has no §10.3 weigher of its own. The model also weighs an object
+// a substitution returned (§5.5) as the object it wraps, where its kept form
+// shows the substitution; go.hocon keeps no such wrapper, so there the
+// weight differs and the record fails on it.
+func corpusKeptWeight(v resolver.Val) int {
+	if _, _, ok := resolver.KeptSubst(v); ok {
+		return 1
+	}
+	if pieces, ok := resolver.KeptConcat(v); ok {
+		n := 1
+		for _, p := range pieces {
+			n += corpusKeptWeight(p)
+		}
+		return n
+	}
+	switch t := v.(type) {
+	case *resolver.ObjectVal:
+		n := 1
+		for _, k := range t.Keys() {
+			e, _ := t.Get(k)
+			n += corpusKeptWeight(e)
+		}
+		return n
+	case *resolver.ArrayVal:
+		n := 1
+		for _, e := range t.Elements {
+			n += corpusKeptWeight(e)
+		}
+		return n
+	case *resolver.ScalarVal:
+		return 1 + len(t.Raw)/16
+	}
+	return 1
 }
 
 // corpusGetter is the getter probe (docs/fixture-conventions.md "Getter
@@ -436,22 +576,22 @@ func corpusGetter(cfg *hocon.Config, path string) (any, error) {
 		var ce *hocon.ConfigError
 		switch {
 		case errors.Is(err, hocon.ErrNotResolved):
-			return resolver.KeptObject{{Key: "error", Value: "NotResolved"}}, nil
+			return jsonObject{{Key: "error", Value: "NotResolved"}}, nil
 		case errors.As(err, &ce) && ce.Message == "key not found":
-			return resolver.KeptObject{{Key: "missing", Value: true}}, nil
+			return jsonObject{{Key: "missing", Value: true}}, nil
 		case errors.As(err, &ce) && strings.HasPrefix(ce.Message, "expected scalar, got "):
-			return resolver.KeptObject{{Key: "error", Value: "TypeError"}}, nil
+			return jsonObject{{Key: "error", Value: "TypeError"}}, nil
 		}
 		return nil, err
 	}
-	v, err := hocon.ScalarAt_ForTest(cfg, path)
+	sv, err := hocon.ScalarAt_ForTest(cfg, path)
 	if err != nil {
 		return nil, err
 	}
-	if str, ok := v.(string); ok && str != s {
-		return nil, fmt.Errorf("GetStringE read %q, the scalar there is %q", s, str)
+	if sv.Raw != s {
+		return nil, fmt.Errorf("GetStringE read %q, the scalar there is %q", s, sv.Raw)
 	}
-	return resolver.KeptObject{{Key: "value", Value: v}}, nil
+	return jsonObject{{Key: "value", Value: corpusScalar(sv)}}, nil
 }
 
 type corpusFailure struct {
@@ -461,7 +601,7 @@ type corpusFailure struct {
 
 // corpusModeFailures resolves the document in one mode, the system
 // environment off, and compares it with the mode's expected outcome.
-func corpusModeFailures(mode string, want resolver.KeptObject, document string) []corpusFailure {
+func corpusModeFailures(mode string, want jsonObject, document string) []corpusFailure {
 	var out []corpusFailure
 	fail := func(k failureKind, format string, args ...any) {
 		out = append(out, corpusFailure{k, mode + " " + fmt.Sprintf(format, args...)})
@@ -491,16 +631,16 @@ func corpusModeFailures(mode string, want resolver.KeptObject, document string) 
 			fail(k, "%s: want %s, got %s", what, clip(showJSON(w)), clip(showJSON(g)))
 		}
 	}
-	form, weight := hocon.KeptForm_ForTest(cfg)
+	root := hocon.Root_ForTest(cfg)
 	if mode == "strict" {
 		v, _ := objGet(want, "value")
-		compare(failJSON, "value", v, form)
+		compare(failJSON, "value", v, corpusValue(root))
 		return out
 	}
 	r, _ := objGet(want, "isResolved")
 	compare(failIsResolved, "isResolved", r, cfg.IsResolved())
 	g, _ := objGet(want, "getters")
-	for _, f := range g.(resolver.KeptObject) {
+	for _, f := range g.(jsonObject) {
 		got, err := corpusGetter(cfg, f.Key)
 		if err != nil {
 			fail(failGetter, "getter %s: want %s, got %v", f.Key, showJSON(f.Value), err)
@@ -509,15 +649,20 @@ func corpusModeFailures(mode string, want resolver.KeptObject, document string) 
 		compare(failGetter, "getter "+f.Key, f.Value, got)
 	}
 	kf, _ := objGet(want, "keptForm")
-	compare(failKeptForm, "keptForm", kf, form)
+	compare(failKeptForm, "keptForm", kf, corpusKeptForm(root))
 	kw, _ := objGet(want, "keptWeight")
-	compare(failKeptWeight, "keptWeight", kw, int64(weight))
+	compare(failKeptWeight, "keptWeight", kw, int64(corpusKeptWeight(root)))
 	return out
 }
 
 // corpusRecordFailures runs both modes, each within its budget: a mode
 // still running at the budget fails and is left behind.
 func corpusRecordFailures(rec corpusRecord, budget time.Duration) []corpusFailure {
+	return corpusRecordFailuresBy(rec, budget, corpusModeFailures)
+}
+
+// corpusRecordFailuresBy is corpusRecordFailures with the mode's run given.
+func corpusRecordFailuresBy(rec corpusRecord, budget time.Duration, run func(mode string, want jsonObject, document string) []corpusFailure) []corpusFailure {
 	var out []corpusFailure
 	for _, mode := range corpusModes {
 		done := make(chan []corpusFailure, 1)
@@ -527,7 +672,7 @@ func corpusRecordFailures(rec corpusRecord, budget time.Duration) []corpusFailur
 					done <- []corpusFailure{{failOther, fmt.Sprintf("%s: panic: %v", mode, p)}}
 				}
 			}()
-			done <- corpusModeFailures(mode, rec.modes[mode], rec.document)
+			done <- run(mode, rec.modes[mode], rec.document)
 		}()
 		select {
 		case f := <-done:
@@ -543,13 +688,30 @@ func corpusRecordFailures(rec corpusRecord, budget time.Duration) []corpusFailur
 
 // corpusFamilyGap is a family whose failures are all of the listed kinds:
 // `failing` records fail, each only with listed kinds, and every listed kind
-// occurs. A record that starts or stops failing changes the count and fails
-// the run, so the table is the port checklist. `notRun` gaps the whole family
+// occurs. `digest` pins which records fail and with which kinds
+// (corpusFailingDigest), so any record that starts or stops failing, or
+// fails with another set of kinds, fails the run, even where the count stays
+// the same: the table is the port checklist. `notRun` gaps the whole family
 // without running it (too slow for CI before the port).
 type corpusFamilyGap struct {
 	knownGap
 	failing int
+	digest  string
 	notRun  bool
+}
+
+// corpusFailingDigest is a digest of the family's failing records, each
+// written "name: kinds", sorted.
+func corpusFailingDigest(recs []corpusRecord, results [][]corpusFailure) string {
+	var lines []string
+	for i, r := range recs {
+		if len(results[i]) > 0 {
+			lines = append(lines, r.name+": "+kindNames(kindSet(results[i])))
+		}
+	}
+	sort.Strings(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(sum[:8])
 }
 
 // corpusRecordGaps are records gapped one by one (a family whose failures are
@@ -565,26 +727,26 @@ var corpusRecordGaps = map[string]knownGap{}
 // and undefined-substitution outcomes, its concatenation joins). Records:
 // how many fail of the family; kinds: every kind they fail with.
 var corpusFamilyGaps = map[string]corpusFamilyGap{
-	"concat-join-set/armed":             {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, true},
-	"concat-join-set/duplicate":         {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, true},
-	"concat-join-set/flagged":           {knownGap{corpusPortGap, []failureKind{failErrorExpected, failJSON, failGetter, failKeptForm, failKeptWeight}}, 991, false},
-	"concat-join-set/kept":              {knownGap{corpusPortGap, []failureKind{failErrorExpected, failErrorCategory, failGetter, failKeptForm, failKeptWeight}}, 991, false},
-	"concat-join-set/lookback":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 859, false},
-	"concat-join-set/precedence":        {knownGap{corpusPortGap, []failureKind{failErrorExpected, failGetter, failKeptForm, failKeptWeight}}, 519, false},
-	"concat-join-set/restriction":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 888, false},
-	"concat-join-set/rule0":             {knownGap{corpusPortGap, []failureKind{failErrorExpected, failJSON, failGetter, failKeptForm, failKeptWeight}}, 546, false},
-	"sibling-set/i1-lazy-merge":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 343, false},
-	"sibling-set/i10-deep-path":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 354, false},
-	"sibling-set/i2-restricted-overlay": {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 431, false},
-	"sibling-set/i3-look-back":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 373, false},
-	"sibling-set/i4-memo-journal":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 374, false},
-	"sibling-set/i5-patch":              {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 408, false},
-	"sibling-set/i6-overlay-keys":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 367, false},
-	"sibling-set/i7-carries":            {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 425, false},
-	"sibling-set/i8-parse-writes":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 217, false},
-	"sibling-set/i9-self-fold":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 343, false},
-	"sibling-set/j10-document-list":     {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 766, false},
-	"sibling-set/ts249":                 {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 3932, false},
+	"concat-join-set/armed":             {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, "", true},
+	"concat-join-set/duplicate":         {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, "", true},
+	"concat-join-set/flagged":           {knownGap{corpusPortGap, []failureKind{failErrorExpected, failJSON, failGetter, failKeptForm, failKeptWeight}}, 991, "daece53307341621", false},
+	"concat-join-set/kept":              {knownGap{corpusPortGap, []failureKind{failErrorExpected, failErrorCategory, failGetter, failKeptForm, failKeptWeight}}, 991, "33809206d87dd4fa", false},
+	"concat-join-set/lookback":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 859, "9540752955b70a4e", false},
+	"concat-join-set/precedence":        {knownGap{corpusPortGap, []failureKind{failErrorExpected, failGetter, failKeptForm, failKeptWeight}}, 519, "aa900f3e0350d7fd", false},
+	"concat-join-set/restriction":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 888, "b39614852bcc88a7", false},
+	"concat-join-set/rule0":             {knownGap{corpusPortGap, []failureKind{failErrorExpected, failJSON, failGetter, failKeptForm, failKeptWeight}}, 546, "c3485c0e1ad06d9b", false},
+	"sibling-set/i1-lazy-merge":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 343, "5dce7c5b3be55ecd", false},
+	"sibling-set/i10-deep-path":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 354, "587e5d1f9bf3b0dc", false},
+	"sibling-set/i2-restricted-overlay": {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 431, "7d39e7f189bd242a", false},
+	"sibling-set/i3-look-back":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 373, "26b958f3a422f7d9", false},
+	"sibling-set/i4-memo-journal":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 374, "9d76b4b2ebb9420c", false},
+	"sibling-set/i5-patch":              {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 408, "fa8f5f2cf3554076", false},
+	"sibling-set/i6-overlay-keys":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 367, "2121ae66510e7139", false},
+	"sibling-set/i7-carries":            {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 425, "9edba96a3037faef", false},
+	"sibling-set/i8-parse-writes":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 217, "8536ea480838b252", false},
+	"sibling-set/i9-self-fold":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 343, "87025f3f28282e4c", false},
+	"sibling-set/j10-document-list":     {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 766, "7f57079d75feba92", false},
+	"sibling-set/ts249":                 {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 3932, "bcfeb33ed905f158", false},
 }
 
 // corpusPortGap: the failures of a family go.hocon runs.
@@ -768,6 +930,17 @@ func corpusFamilyProblems(family string, fgap *corpusFamilyGap, recordGaps map[s
 	if failing != fgap.failing {
 		out = append(out, fmt.Sprintf("%s: known gap says %d records fail, %d do — update the count (%s)", family, fgap.failing, failing, fgap.reason))
 	}
+	var gapped []corpusRecord
+	var gappedResults [][]corpusFailure
+	for i, rec := range recs {
+		if _, ok := recordGaps[rec.name]; !ok {
+			gapped = append(gapped, rec)
+			gappedResults = append(gappedResults, results[i])
+		}
+	}
+	if d := corpusFailingDigest(gapped, gappedResults); d != fgap.digest {
+		out = append(out, fmt.Sprintf("%s: the failing records changed (digest %s, now %s, %d records): a record started or stopped failing, or fails with other kinds — update the entry (%s)", family, fgap.digest, d, failing, fgap.reason))
+	}
 	var closed []string
 	for k := range listed {
 		if !seen[k] {
@@ -859,19 +1032,23 @@ func TestModelCorporaGuards(t *testing.T) {
 	if got := kinds(corpusRecordFailures(rec(strings.Replace(corpusTestRecord(""), `a = 1\n`, `a = ${b}\n`, 1)), corpusBudget)); got != "getter, isResolved, kept form, step error" {
 		t.Errorf("kinds = %q", got)
 	}
-	var long strings.Builder
-	for i := 0; i < 20000; i++ {
-		fmt.Fprintf(&long, "k%d = ${?k%d} [%d]\\n", i, i+1, i)
-	}
-	slow := rec(strings.Replace(corpusTestRecord(""), `a = 1\n`, long.String(), 1))
-	if fs := corpusRecordFailures(slow, time.Millisecond); len(fs) != 2 || fs[0].kind != failTimeout || fs[1].kind != failTimeout {
+	// A mode that does not return within the budget fails the record. The
+	// stand-in blocks until the test ends, so nothing keeps running after it.
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	stuck := func(string, jsonObject, string) []corpusFailure { <-block; return nil }
+	if fs := corpusRecordFailuresBy(rec(corpusTestRecord("")), time.Millisecond, stuck); len(fs) != 2 || fs[0].kind != failTimeout || fs[1].kind != failTimeout {
 		t.Errorf("past the budget: failures =%s", showFailures(fs))
+	}
+	panics := func(string, jsonObject, string) []corpusFailure { panic("boom") }
+	if fs := corpusRecordFailuresBy(rec(corpusTestRecord("")), corpusBudget, panics); len(fs) != 2 || fs[0].kind != failOther {
+		t.Errorf("a panic: failures =%s", showFailures(fs))
 	}
 
 	// A family gap: the count of failing records, and every listed kind, are pinned.
 	two := []corpusRecord{{name: "f_0001"}, {name: "f_0002"}}
 	failed := [][]corpusFailure{{{failJSON, "d"}}, nil}
-	fg := &corpusFamilyGap{knownGap: knownGap{"synthetic", []failureKind{failJSON}}, failing: 1}
+	fg := &corpusFamilyGap{knownGap: knownGap{"synthetic", []failureKind{failJSON}}, failing: 1, digest: corpusFailingDigest(two, failed)}
 	if p := corpusFamilyProblems("f", fg, nil, two, failed); len(p) != 0 {
 		t.Errorf("problems = %q", p)
 	}
@@ -884,7 +1061,11 @@ func TestModelCorporaGuards(t *testing.T) {
 		{fg, [][]corpusFailure{nil, nil}, "listed as a known gap but every record passes"},
 		{fg, [][]corpusFailure{{{failJSON, "d"}}, {{failJSON, "d"}}}, "known gap says 1 records fail, 2 do"},
 		{fg, [][]corpusFailure{{{failGetter, "d"}}, nil}, "fails with getter, which the family's known gap does not list"},
-		{&corpusFamilyGap{knownGap: knownGap{"synthetic", []failureKind{failJSON, failGetter}}, failing: 1}, failed, "lists getter, which no record fails with any more"},
+		{&corpusFamilyGap{knownGap: knownGap{"synthetic", []failureKind{failJSON, failGetter}}, failing: 1, digest: fg.digest}, failed, "lists getter, which no record fails with any more"},
+		// The count stays, but another record fails: the digest tells.
+		{fg, [][]corpusFailure{nil, {{failJSON, "d"}}}, "the failing records changed"},
+		// The same record fails with another set of listed kinds.
+		{&corpusFamilyGap{knownGap: knownGap{"synthetic", []failureKind{failJSON, failGetter}}, failing: 1, digest: fg.digest}, [][]corpusFailure{{{failJSON, "d"}, {failGetter, "d"}}, nil}, "the failing records changed"},
 	} {
 		if p := strings.Join(corpusFamilyProblems("f", c.gap, nil, two, c.results), "\n"); !strings.Contains(p, c.want) {
 			t.Errorf("problems = %q, want %q", p, c.want)

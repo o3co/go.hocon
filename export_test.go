@@ -17,19 +17,14 @@ func RenderJSON_ForTest(c *Config) (string, error) {
 	return c.renderJSON()
 }
 
-// KeptForm_ForTest is c's value tree as the xx.hocon model corpora encode a
-// kept form (resolver.KeptForm), and its written-out weight
-// (resolver.KeptWeight), for model_corpora_test.go.
-func KeptForm_ForTest(c *Config) (any, int) {
-	return resolver.KeptForm(c.root), resolver.KeptWeight(c.root)
+// Root_ForTest is c's value tree, for model_corpora_test.go, which writes it
+// in the xx.hocon model corpora's encoding.
+func Root_ForTest(c *Config) *resolver.ObjectVal {
+	return c.root
 }
 
-// ScalarAt_ForTest is the scalar GetStringE reads at path, typed as JSON
-// writes it (resolver.ScalarJSON), for model_corpora_test.go.
-func ScalarAt_ForTest(c *Config, path string) (any, error) {
-	sv, err := c.getScalarE(path)
-	if err != nil {
-		return nil, err
-	}
-	return resolver.ScalarJSON(sv), nil
+// ScalarAt_ForTest is the scalar GetStringE reads at path, for
+// model_corpora_test.go.
+func ScalarAt_ForTest(c *Config, path string) (*resolver.ScalarVal, error) {
+	return c.getScalarE(path)
 }
