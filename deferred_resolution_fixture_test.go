@@ -483,10 +483,16 @@ func rejectOtherOutcomeKeys(t scenarioT, id string, sc yamlscenario.Scenario) {
 		reportFailure(t, failOther, "scenario %s: expect %v apply only to outcome: %s, and this scenario expects %s — they would be skipped",
 			id, keys, other, sc.Expect.Outcome)
 	}
+	// json is the resolved tree, so it cannot go with isResolved: false: such
+	// a scenario can never pass, and a gap listing JSON would keep it forever.
+	if sc.Expect.JSON != "" && sc.Expect.IsResolved != nil && !*sc.Expect.IsResolved {
+		reportFailure(t, failOther, "scenario %s: expect json with isResolved: false — json is the resolved tree", id)
+	}
 }
 
 func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts map[string]*hocon.Config, finalName string, stepErrors []error) {
 	t.Helper()
+	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
 	rejectOtherOutcomeKeys(t, id, sc)
 	for i, e := range stepErrors {
 		if e != nil {
@@ -524,6 +530,7 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 
 func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors []error) {
 	t.Helper()
+	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
 	rejectOtherOutcomeKeys(t, id, sc)
 	idx := -1
 	var firstErr error

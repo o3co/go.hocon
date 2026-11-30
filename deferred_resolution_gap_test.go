@@ -224,10 +224,27 @@ expect:
   outcome: error
   errorCategory: NotResolved
 `
+	// Bases that end in a fatal: every step succeeds under outcome: error,
+	// and a step fails under outcome: success. The check runs first, so the
+	// key is still reported, and a gap of the fatal's kind does not hide it.
+	const noErrorScenario = `description: every step succeeds
+sources:
+  receiver:
+    parseString: "a = 1"
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: false, useSystemEnvironment: false, as: result }
+expect:
+  outcome: error
+  errorCategory: ResolveError
+`
+	failingStepScenario := strings.Replace(errorScenario, "outcome: error\n  errorCategory: NotResolved\n", "outcome: success\n", 1)
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name, base, mutated, want string
 	}{
+		{"isResolved on error, after a fatal", noErrorScenario, noErrorScenario + "  isResolved: false\n", "[isResolved] apply only to outcome: success"},
+		{"errorCategory on success, after a fatal", failingStepScenario, failingStepScenario + "  errorCategory: NotResolved\n", "[errorCategory] apply only to outcome: error"},
 		{"errorAt on success", zz01Failing, strings.Replace(zz01Failing, "isResolved: true", "isResolved: true\n  errorAt: 3", 1), "[errorAt] apply only to outcome: error"},
 		{"errorCategory on success", zz01Failing, strings.Replace(zz01Failing, "isResolved: true", "isResolved: true\n  errorCategory: NotResolved", 1), "[errorCategory] apply only to outcome: error"},
 		{"errorContains on success", zz01Failing, strings.Replace(zz01Failing, "isResolved: true", "isResolved: true\n  errorContains: x", 1), "[errorContains] apply only to outcome: error"},
@@ -239,8 +256,13 @@ expect:
 			// Each base fails as a stand-in gap: zz01 with its integer reads,
 			// the error scenario with its category (go reports ResolveError).
 			gap := knownGap{"stand-in", []failureKind{failIntGetter, failIntDecode}}
-			if tc.base == errorScenario {
+			switch tc.base {
+			case errorScenario:
 				gap = knownGap{"stand-in", []failureKind{failErrorCategory}}
+			case noErrorScenario:
+				gap = knownGap{"stand-in", []failureKind{failErrorExpected}}
+			case failingStepScenario:
+				gap = knownGap{"stand-in", []failureKind{failStepError}}
 			}
 			if failure, _ := verdictOf(t, writeScenario(t, dir, "base.yaml", tc.base), gap); failure != "" {
 				t.Fatalf("the unmutated gap should hold: %s", failure)
@@ -286,5 +308,12 @@ expect:
 	both := knownGap{"stand-in", []failureKind{failIsResolved, failJSON}}
 	if failure, skip := verdictOf(t, path, both); failure != "" || skip == "" {
 		t.Fatalf("a gap listing isResolved and JSON should hold: failure = %q", failure)
+	}
+	// json with isResolved: false can never pass: a broken scenario, which no
+	// gap absorbs.
+	contradiction := writeScenario(t, dir, "contra.yaml", strings.Replace(withJSON, "isResolved: true", "isResolved: false", 1))
+	if failure, _ := verdictOf(t, contradiction, knownGap{"stand-in", []failureKind{failJSON}}); !strings.Contains(failure, "json is the resolved tree") ||
+		!strings.Contains(failure, "failed for another reason") {
+		t.Fatalf("failure = %q, want the contradiction reported as other", failure)
 	}
 }
