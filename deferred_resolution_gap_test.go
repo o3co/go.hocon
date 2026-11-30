@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	hocon "github.com/o3co/go.hocon"
 	"github.com/o3co/go.hocon/internal/yamlscenario"
 )
 
@@ -30,6 +31,7 @@ build:
 expect:
   outcome: success
   isResolved: true
+  json: '{"a":1}'
   getter:
     - { path: "a", expectInt: 2 }
 `
@@ -142,6 +144,7 @@ build:
 expect:
   outcome: success
   isResolved: true
+  json: '{"a":1}'
   getter:
     - { path: "a", expectInt: 1 }
 `
@@ -167,7 +170,7 @@ expect:
 		"overflowing tagged int":              strings.Replace(passing, "expectInt: 1 }", "expectInt: !!int 99999999999999999999 }", 1),
 		"scalar expectArray":                  strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: 1 }`, 1),
 		"block tagged expectInt":              strings.Replace(passing, `    - { path: "a", expectInt: 1 }`, "    - path: a\n      expectInt: !!int |-\n        1", 1),
-		"empty json":                          strings.Replace(passing, "isResolved: true", "isResolved: true\n  json: \"\"", 1),
+		"empty json":                          strings.Replace(passing, `json: '{"a":1}'`, `json: ""`, 1),
 		"empty errorCategory":                 strings.Replace(passing, "isResolved: true", "isResolved: true\n  errorCategory: ''", 1),
 		"empty errorContains":                 strings.Replace(passing, "isResolved: true", "isResolved: true\n  errorContains: \"\"", 1),
 		"empty getter":                        strings.Replace(passing, "  getter:\n    - { path: \"a\", expectInt: 1 }\n", "  getter: []\n", 1),
@@ -306,7 +309,7 @@ expect:
 	}
 	withJSON := strings.Replace(scenario, "isResolved: true", "isResolved: true\n  json: '{\"a\":1}'", 1)
 	path := writeScenario(t, dir, "json.yaml", withJSON)
-	if failure, _ := verdictOf(t, path, isResolvedOnly); !strings.Contains(failure, "JSON (not expected for this gap): scenario zz01: json expected, but the config is unresolved") {
+	if failure, _ := verdictOf(t, path, isResolvedOnly); !strings.Contains(failure, "JSON (not expected for this gap): scenario zz01: a tree is expected, but the config is unresolved") {
 		t.Fatalf("failure = %q, want the unresolved JSON reported", failure)
 	}
 	// A malformed expectation is a fixture error, not a JSON failure, so the
@@ -326,5 +329,97 @@ expect:
 	if failure, _ := verdictOf(t, contradiction, knownGap{"stand-in", []failureKind{failJSON}}); !strings.Contains(failure, "json is the resolved tree") ||
 		!strings.Contains(failure, "failed for another reason") {
 		t.Fatalf("failure = %q, want the contradiction reported as other", failure)
+	}
+}
+
+// The JSON comparison against Lightbend's -expected.json, mirroring
+// ts.hocon's synthetic cases (#272): the file when xx.hocon generated one,
+// else the YAML json; both must agree; a resolved scenario with neither
+// fails; a scenario that wants its result unresolved is not compared; an
+// unresolved result where a tree is expected fails the comparison.
+func TestDeferredResolutionTreeComparison(t *testing.T) {
+	resolved, err := hocon.ParseString(`a = "1.0"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	numberString, err := hocon.ParseString(`a = "1.5"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unresolved, err := hocon.ParseStringWithOptions("a = ${m}", hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unresolved, err = unresolved.Resolve(hocon.DefaultResolveOptions().WithAllowUnresolved(true).WithUseSystemEnvironment(false))
+	if err != nil || unresolved.IsResolved() {
+		t.Fatalf("want an unresolved config: %v", err)
+	}
+	isFalse, isTrue := false, true
+	for _, tc := range []struct {
+		name       string
+		cfg        *hocon.Config
+		json       string // the YAML json, "" for none
+		isResolved *bool
+		lightbend  string // the Lightbend file, "" for none
+		want       string // "" (no failure), "mismatch" or "unresolved" (a JSON failure), or a fault no gap absorbs
+	}{
+		{"only the Lightbend file, matching", resolved, "", nil, `{"a": "1.0"}`, ""},
+		{"only the Lightbend file, differing", resolved, "", nil, `{"a": "2.0"}`, "mismatch"},
+		{"only the YAML json, matching", resolved, `{"a": "1.0"}`, nil, "", ""},
+		{"only the YAML json, differing", resolved, `{"a": "2.0"}`, nil, "", "mismatch"},
+		{"both, equal as values", resolved, `{"a":"1.0"}`, nil, "{\n  \"a\" : \"1.0\"\n}\n", ""},
+		{"both, different", resolved, `{"a": "1.0"}`, nil, `{"a": "1"}`, "the YAML json differ (an xx.hocon fixture problem)"},
+		{"neither, resolved", resolved, "", nil, "", "nothing checks its tree"},
+		{"neither, unresolved", unresolved, "", nil, "", ""},
+		{"wants unresolved, no tree", unresolved, "", &isFalse, "", ""},
+		{"wants unresolved, a Lightbend file", unresolved, "", &isFalse, `{"a": "x"}`, ""},
+		{"unresolved, a Lightbend file", unresolved, "", nil, `{"a": "x"}`, "unresolved"},
+		{"unresolved, a Lightbend file and isResolved: true", unresolved, "", &isTrue, `{"a": "x"}`, "unresolved"},
+		{"invalid Lightbend file", resolved, "", nil, `{"a":`, "Lightbend's expected JSON is not valid JSON"},
+		// The comparison keeps JSON types and key presence: the number string
+		// "1.0" is not the number 1.0, and null is not a missing key.
+		{"Lightbend file with a number for the string", numberString, "", nil, `{"a": 1.5}`, "mismatch"},
+		{"Lightbend file with null for another key", resolved, "", nil, `{"b": null}`, "mismatch"},
+		{"both, a string and a number", resolved, `{"a": "1"}`, nil, `{"a": 1}`, "the YAML json differ (an xx.hocon fixture problem)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := yamlscenario.Scenario{Expect: yamlscenario.Expect{Outcome: "success", JSON: tc.json, IsResolved: tc.isResolved}}
+			var lightbend []byte
+			if tc.lightbend != "" {
+				lightbend = []byte(tc.lightbend)
+			}
+			// Under a gap listing JSON: a JSON failure is absorbed, a fault is not.
+			gap := knownGap{"stand-in", []failureKind{failJSON}}
+			rec := recordRun(t, gap.kinds, func(st scenarioT) { checkTree(st, "zz09", sc, tc.cfg, lightbend) })
+			switch tc.want {
+			case "":
+				if len(rec.failures) > 0 || len(rec.mismatches) > 0 {
+					t.Fatalf("want no failure: failures = %v, JSON = %v", rec.failures, rec.mismatches)
+				}
+			case "mismatch", "unresolved":
+				text := map[string]string{"mismatch": "JSON mismatch", "unresolved": "the config is unresolved"}[tc.want]
+				if len(rec.failures) > 0 || len(rec.mismatches) != 1 || !strings.Contains(rec.mismatches[0], text) {
+					t.Fatalf("want one JSON failure (%s): failures = %v, JSON = %v", text, rec.failures, rec.mismatches)
+				}
+			default:
+				if failure, _ := gapVerdict("zz09", gap, rec); !strings.Contains(failure, tc.want) || !strings.Contains(failure, "failed for another reason") {
+					t.Fatalf("failure = %q, want %q reported unabsorbed", failure, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// The Lightbend file is found by the whole scenario stem.
+func TestDeferredResolutionLightbendFileByStem(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "dr98-a-b-expected.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readLightbendJSON(dir, "x/dr98-a.yaml"); err != nil || got != nil {
+		t.Fatalf("dr98-a: got %q, %v; want none (dr98-a-b's file is not dr98-a's)", got, err)
+	}
+	if got, err := readLightbendJSON(dir, "x/dr98-a-b.yaml"); err != nil || string(got) != "{}" {
+		t.Fatalf("dr98-a-b: got %q, %v; want {}", got, err)
 	}
 }
