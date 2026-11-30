@@ -30,6 +30,7 @@ coverage.out
 testdata/hocon/
 testdata/expected/
 testdata/emitter-roundtrip/
+testdata/model-corpora/
 adapters/testdata-format-ingestion/
 
 # The xx.hocon commit the fetched directories hold

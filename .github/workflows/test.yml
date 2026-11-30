@@ -53,6 +53,7 @@ jobs:
             testdata/hocon
             testdata/expected
             testdata/emitter-roundtrip
+            testdata/model-corpora
             adapters/testdata-format-ingestion
             .xx-hocon-version
           key: xx-hocon-fixtures-${{ steps.xx.outputs.sha }}

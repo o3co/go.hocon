@@ -7,12 +7,14 @@ TESTDATA_REF   := main
 #   xx expected/hocon/             -> testdata/expected/
 #   xx testdata/emitter-roundtrip/ -> testdata/emitter-roundtrip/
 #   xx testdata/format-ingestion/  -> adapters/testdata-format-ingestion/
+#   xx testdata/model-corpora/     -> testdata/model-corpora/
 # Each entry is <xx source dir>:<local dir>. Inputs of go.hocon's own tests
 # live in testdata/local/, which is committed and never replaced.
 FETCHED := testdata/hocon:testdata/hocon \
            expected/hocon:testdata/expected \
            testdata/emitter-roundtrip:testdata/emitter-roundtrip \
-           testdata/format-ingestion:adapters/testdata-format-ingestion
+           testdata/format-ingestion:adapters/testdata-format-ingestion \
+           testdata/model-corpora:testdata/model-corpora
 
 .PHONY: testdata test test-adapters test-all
 
