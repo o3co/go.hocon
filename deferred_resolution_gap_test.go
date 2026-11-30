@@ -342,6 +342,10 @@ func TestDeferredResolutionTreeComparison(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	numberString, err := hocon.ParseString(`a = "1.5"`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	unresolved, err := hocon.ParseStringWithOptions("a = ${m}", hocon.DefaultParseOptions().WithResolveSubstitutions(false))
 	if err != nil {
 		t.Fatal(err)
@@ -372,6 +376,11 @@ func TestDeferredResolutionTreeComparison(t *testing.T) {
 		{"unresolved, a Lightbend file", unresolved, "", nil, `{"a": "x"}`, "JSON"},
 		{"unresolved, a Lightbend file and isResolved: true", unresolved, "", &isTrue, `{"a": "x"}`, "JSON"},
 		{"invalid Lightbend file", resolved, "", nil, `{"a":`, "Lightbend's expected JSON is not valid JSON"},
+		// The comparison keeps JSON types and key presence: the number string
+		// "1.0" is not the number 1.0, and null is not a missing key.
+		{"Lightbend file with a number for the string", numberString, "", nil, `{"a": 1.5}`, "JSON"},
+		{"Lightbend file with null for another key", resolved, "", nil, `{"b": null}`, "JSON"},
+		{"both, a string and a number", resolved, `{"a": "1"}`, nil, `{"a": 1}`, "the YAML json differ (an xx.hocon fixture problem)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sc := yamlscenario.Scenario{Expect: yamlscenario.Expect{Outcome: "success", JSON: tc.json, IsResolved: tc.isResolved}}

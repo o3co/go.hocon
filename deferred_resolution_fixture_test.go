@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strings"
@@ -712,7 +713,8 @@ func drJSONDeepEqual(a, b any) bool {
 			return false
 		}
 		for k, v := range av {
-			if !drJSONDeepEqual(v, bv[k]) {
+			w, ok := bv[k]
+			if !ok || !drJSONDeepEqual(v, w) {
 				return false
 			}
 		}
@@ -729,7 +731,9 @@ func drJSONDeepEqual(a, b any) bool {
 		}
 		return true
 	default:
-		return fmt.Sprintf("%v", a) == fmt.Sprintf("%v", b)
+		// Decoded JSON scalars keep their type: the string "1.5" is not the
+		// number 1.5, and null is not a missing key.
+		return reflect.DeepEqual(a, b)
 	}
 }
 
@@ -817,8 +821,7 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 			reportFailure(t, failOther, "scenario %s getter %q: rendered JSON is not valid: %v", id, g.Path, err)
 			return
 		}
-		// jsonEqual keeps types and key presence (drJSONDeepEqual compares
-		// scalars as strings and treats a missing key as null).
+		// jsonEqual keeps types and key presence.
 		if !jsonEqual(g.ExpectObject, gotV) {
 			reportFailure(t, failGetter, "scenario %s getter %q: got %s want %v", id, g.Path, got, g.ExpectObject)
 		}
