@@ -11,57 +11,50 @@ package hocon_test
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/o3co/go.hocon"
+	hocon "github.com/o3co/go.hocon"
+	"github.com/o3co/go.hocon/internal/testfixtures"
 )
 
-// TestLightbendEquiv tests the equiv01-05 directories from the Lightbend test suite.
-// Each directory contains multiple .conf files that should all parse to produce
-// the same result as original.json in that directory.
+// TestLightbendEquiv tests the equivNN directories from the Lightbend test
+// suite: every .conf in a directory must parse to the same result as its
+// original.json. The directories are found by name; the fixture inventory
+// (TestFixtureInventory) requires equiv01–equiv05 to be on disk.
 func TestLightbendEquiv(t *testing.T) {
-	baseDir := "testdata/hocon"
+	dirs, err := filepath.Glob(filepath.Join(fixtureRoot, "equiv[0-9][0-9]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) == 0 {
+		t.Fatalf("no equivNN directory under %s — the fetch is broken; run `make testdata`", fixtureRoot)
+	}
 
-	// Known skip reasons for specific test files
-	skipFiles := map[string]string{}
-
-	for i := 1; i <= 5; i++ {
-		dir := filepath.Join(baseDir, fmt.Sprintf("equiv%02d", i))
+	for _, dir := range dirs {
+		group := filepath.Base(dir)
 		jsonPath := filepath.Join(dir, "original.json")
-
 		jsonData, err := os.ReadFile(jsonPath)
 		if err != nil {
-			t.Logf("skipping equiv%02d: no original.json found", i)
+			t.Errorf("%s: %v", group, err)
+			continue
+		}
+		var want any
+		if err := json.Unmarshal(jsonData, &want); err != nil {
+			t.Errorf("%s: failed to parse original.json: %v", group, err)
+			continue
+		}
+		stems, err := testfixtures.Stems(dir, ".conf")
+		if err != nil {
+			t.Error(err)
 			continue
 		}
 
-		var want any
-		if err := json.Unmarshal(jsonData, &want); err != nil {
-			t.Fatalf("equiv%02d: failed to parse original.json: %v", i, err)
-		}
-
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatalf("equiv%02d: cannot read directory: %v", i, err)
-		}
-
-		for _, e := range entries {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
-				continue
-			}
-
-			relPath := filepath.Join(fmt.Sprintf("equiv%02d", i), e.Name())
-			confPath := filepath.Join(dir, e.Name())
-
-			t.Run(relPath, func(t *testing.T) {
-				if reason, ok := skipFiles[filepath.ToSlash(relPath)]; ok {
-					t.Skipf("skipped: %s", reason)
-				}
-
+		for _, stem := range stems {
+			confPath := filepath.Join(dir, stem+".conf")
+			t.Run(group+"/"+stem+".conf", func(t *testing.T) {
 				cfg, err := hocon.ParseFile(confPath)
 				if err != nil {
 					t.Fatalf("ParseFile(%s): %v", confPath, err)
@@ -82,60 +75,6 @@ func TestLightbendEquiv(t *testing.T) {
 	}
 }
 
-// TestLightbendSuite tests individual .conf files that have matching .json expected outputs
-// at the top level of the test data directory.
-func TestLightbendSuite(t *testing.T) {
-	dir := "testdata/hocon"
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Skipf("lightbend test data not found at %s: %v", dir, err)
-	}
-
-	// Files where the .json is NOT an expected output but rather an include source
-	// (test01.json has different keys from test01.conf — it's used as JSON include data)
-	excludeFromPairing := map[string]bool{
-		"test01.conf": true,
-	}
-
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
-			continue
-		}
-		if excludeFromPairing[e.Name()] {
-			continue
-		}
-
-		confPath := filepath.Join(dir, e.Name())
-		jsonPath := strings.TrimSuffix(confPath, ".conf") + ".json"
-		if _, err2 := os.Stat(jsonPath); os.IsNotExist(err2) {
-			continue // no expected output — skip
-		}
-
-		t.Run(e.Name(), func(t *testing.T) {
-			cfg, err3 := hocon.ParseFile(confPath)
-			if err3 != nil {
-				t.Fatalf("ParseFile: %v", err3)
-			}
-			expected, err4 := os.ReadFile(jsonPath)
-			if err4 != nil {
-				t.Fatalf("ReadFile expected: %v", err4)
-			}
-			var want map[string]any
-			if err5 := json.Unmarshal(expected, &want); err5 != nil {
-				t.Skipf("cannot parse expected JSON: %v", err5)
-			}
-			got := make(map[string]any)
-			if err6 := cfg.Unmarshal(&got); err6 != nil {
-				t.Fatalf("Unmarshal: %v", err6)
-			}
-			if !jsonEqual(got, want) {
-				gotJSON, _ := json.MarshalIndent(got, "", "  ")
-				t.Errorf("mismatch\ngot:\n%s\nwant:\n%s", gotJSON, expected)
-			}
-		})
-	}
-}
-
 // jsonEqual compares two values by serializing to JSON.
 // This normalizes number types (int64 vs float64) for comparison.
 func jsonEqual(a, b any) bool {
@@ -144,124 +83,35 @@ func jsonEqual(a, b any) bool {
 	return string(aj) == string(bj)
 }
 
-// TestLightbendExpected auto-discovers expected JSON files from xx.hocon
-// and compares parsed .conf output against them.
-func TestLightbendExpected(t *testing.T) {
-	confDir := "testdata/hocon"
-	expectedDir := "testdata/expected"
-
-	entries, err := os.ReadDir(expectedDir)
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("expected JSON dir not found at %s in CI — fetch testdata before running tests: %v", expectedDir, err)
-		}
-		t.Skipf("expected JSON dir not found at %s — run `make testdata` first: %v", expectedDir, err)
-		return
-	}
-
-	// Known failures — skip tests that cannot pass yet
-	skip := map[string]string{
-		"test01-expected.json": "system section contains environment-dependent values",
-		"test02-expected.json": "unresolved substitution for empty-key path",
-		// test03 transitively includes test01 (machine-dependent system env vars land at
-		// test03.test01.system), has null-value key retention differences vs Lightbend 1.4.6,
-		// and a booleans-override divergence in ofObject. S14c.2 cross-source behavior from
-		// test03 is pinned by TestLightbend_Test03_S14c2SubtreeFallback instead.
-		"test03-expected.json": "includes test01 (machine-dependent system section), null-key and booleans-override divergences from Lightbend 1.4.6",
-	}
-
-	for _, e := range entries {
-		name := e.Name()
-
-		if !strings.HasSuffix(name, "-expected.json") || strings.Contains(name, "-expected-error") {
-			continue
-		}
-		if reason, ok := skip[name]; ok {
-			t.Run(name, func(t *testing.T) {
-				t.Skipf("known failure: %s", reason)
-			})
-			continue
-		}
-
-		confName := strings.Replace(name, "-expected.json", ".conf", 1)
-		confPath := filepath.Join(confDir, confName)
-		expectedPath := filepath.Join(expectedDir, name)
-
-		t.Run(confName, func(t *testing.T) {
-			if _, err := os.Stat(confPath); os.IsNotExist(err) {
-				t.Skipf("conf not found: %s", confPath)
-				return
-			}
-
-			cfg, err := hocon.ParseFile(confPath)
-			if err != nil {
-				t.Fatalf("ParseFile: %v", err)
-			}
-
-			expectedData, err := os.ReadFile(expectedPath)
-			if err != nil {
-				t.Fatalf("ReadFile: %v", err)
-			}
-			var want any
-			if err := json.Unmarshal(expectedData, &want); err != nil {
-				t.Fatalf("parse expected JSON: %v", err)
-			}
-
-			got := make(map[string]any)
-			if err := cfg.Unmarshal(&got); err != nil {
-				t.Fatalf("Unmarshal: %v", err)
-			}
-
-			if !jsonEqual(got, want) {
-				gotJSON, _ := json.MarshalIndent(got, "", "  ")
-				wantJSON, _ := json.MarshalIndent(want, "", "  ")
-				t.Errorf("mismatch\ngot:\n%s\nwant:\n%s", gotJSON, wantJSON)
-			}
-		})
-	}
+// TestLightbendRootMirror drives every .conf at the top of testdata/hocon/
+// (the Lightbend root mirror) against its sidecar in testdata/expected/:
+// <stem>-expected.json or <stem>-expected-error.json. A root .conf without a
+// sidecar must be one of lightbendRootInputs.
+func TestLightbendRootMirror(t *testing.T) {
+	runFixtureGroup(t, fixtureGroup{
+		inputs: lightbendRootInputs,
+		skips: map[string]string{
+			"test01": "system section contains environment-dependent values",
+			// test03 transitively includes test01 (machine-dependent system env vars land at
+			// test03.test01.system), has null-value key retention differences vs Lightbend 1.4.6,
+			// and a booleans-override divergence in ofObject. S14c.2 cross-source behavior from
+			// test03 is pinned by TestLightbend_Test03_S14c2SubtreeFallback instead.
+			"test03": "includes test01 (machine-dependent system section), null-key and booleans-override divergences from Lightbend 1.4.6",
+		},
+	})
 }
 
-// TestLightbendExpectedErrors auto-discovers expected error files.
-func TestLightbendExpectedErrors(t *testing.T) {
-	confDir := "testdata/hocon"
-	expectedDir := "testdata/expected"
-
-	entries, err := os.ReadDir(expectedDir)
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("expected JSON dir not found at %s in CI — fetch testdata before running tests: %v", expectedDir, err)
-		}
-		t.Skipf("expected dir not found at %s — run `make testdata` first: %v", expectedDir, err)
-		return
-	}
-
-	tested := 0
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, "-expected-error.json") {
-			continue
-		}
-
-		confName := strings.Replace(name, "-expected-error.json", ".conf", 1)
-		confPath := filepath.Join(confDir, confName)
-
-		t.Run(confName+" should error", func(t *testing.T) {
-			if _, err := os.Stat(confPath); os.IsNotExist(err) {
-				t.Skipf("conf not found: %s", confPath)
-				return
-			}
-
-			_, err := hocon.ParseFile(confPath)
-			if err == nil {
-				t.Errorf("expected error for %s but got success", confPath)
-			}
-		})
-		tested++
-	}
-
-	if tested == 0 {
-		t.Error("No expected error tests were run. Check testdata/expected/")
-	}
+// lightbendRootInputs are the root .conf files xx.hocon ships without a
+// sidecar: inputs of other fixtures or of Lightbend's own tests, not cases.
+var lightbendRootInputs = map[string]string{
+	"a_1":                "Lightbend's ConfigTest input (a=1), no expected output",
+	"b_2":                "Lightbend's ConfigTest input (b=2), no expected output",
+	"env-variables":      "Lightbend's env-variable test input; it needs a real environment",
+	"include-from-list":  "Lightbend's include-inside-a-list test input, no expected output",
+	"onclasspath":        "Lightbend's classpath-resource input, no expected output",
+	"test03-included":    "include target of test03.conf",
+	"validate-invalid":   "Lightbend's checkValid input, no expected output",
+	"validate-reference": "Lightbend's checkValid reference, no expected output",
 }
 
 // TestLightbend_Test03_S14c2SubtreeFallback pins S14c.2 cross-source substitution
@@ -271,7 +121,7 @@ func TestLightbendExpectedErrors(t *testing.T) {
 // exercises S14c.2: the relativized lookup ${subtree.bar} misses, falls back to the
 // original path ${bar} at root, and resolves to the parent-config value.
 //
-// This test is a targeted alternative to the full TestLightbendExpected/test03 entry,
+// This test is a targeted alternative to the full TestLightbendRootMirror/test03 entry,
 // which is skipped due to pre-existing divergences from Lightbend 1.4.6 (null-value
 // key retention, machine-dependent test01.system via transitive include).
 func TestLightbend_Test03_S14c2SubtreeFallback(t *testing.T) {
@@ -305,135 +155,59 @@ func TestLightbend_Test03_S14c2SubtreeFallback(t *testing.T) {
 	}
 }
 
-// TestSubstTokenizeSuccess auto-discovers subst-tokenize success fixtures.
-func TestSubstTokenizeSuccess(t *testing.T) {
-	expectedDir := filepath.Join("testdata", "expected", "subst-tokenize")
-	if _, err := os.Stat(expectedDir); err != nil {
-		t.Skip("subst-tokenize fixtures missing; run `make testdata`")
-	}
-
-	entries, err := os.ReadDir(expectedDir)
-	if err != nil {
-		t.Fatalf("readdir: %v", err)
-	}
-	ran := 0
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, "-expected.json") {
-			continue
-		}
-		confName := strings.Replace(name, "-expected.json", ".conf", 1)
-		ran++
-		t.Run(confName, func(t *testing.T) {
-			confPath := filepath.Join("testdata", "hocon", "subst-tokenize", confName)
-			expectedPath := filepath.Join(expectedDir, name)
-
-			if _, err := os.Stat(confPath); os.IsNotExist(err) {
-				t.Skipf("conf not found: %s", confPath)
-				return
+// TestSubstTokenizeFixtures drives every subst-tokenize fixture against its
+// sidecar (-expected.json or -expected-error.json). An error fixture's error
+// must also fall inside the offending ${...} body (spec Goal 2).
+func TestSubstTokenizeFixtures(t *testing.T) {
+	runFixtureGroup(t, fixtureGroup{
+		name: "subst-tokenize",
+		check: func(t *testing.T, c fixtureCase) {
+			if kind, _, _ := findSidecar(c); kind == errorSidecar {
+				checkSubstTokenizeErrorPosition(t, c)
 			}
-
-			cfg, err := hocon.ParseFile(confPath)
-			if err != nil {
-				t.Fatalf("ParseFile(%s): %v", confPath, err)
-			}
-
-			expectedData, err := os.ReadFile(expectedPath)
-			if err != nil {
-				t.Fatalf("ReadFile: %v", err)
-			}
-			var want any
-			if err := json.Unmarshal(expectedData, &want); err != nil {
-				t.Fatalf("parse expected JSON: %v", err)
-			}
-
-			got := make(map[string]any)
-			if err := cfg.Unmarshal(&got); err != nil {
-				t.Fatalf("Unmarshal: %v", err)
-			}
-
-			if !jsonEqual(got, want) {
-				gotJSON, _ := json.MarshalIndent(got, "", "  ")
-				wantJSON, _ := json.MarshalIndent(want, "", "  ")
-				t.Errorf("mismatch\ngot:\n%s\nwant:\n%s", gotJSON, wantJSON)
-			}
-		})
-	}
-	if ran == 0 {
-		t.Fatal("no subst-tokenize success fixtures found — run `make testdata`")
-	}
+		},
+	})
 }
 
-// TestSubstTokenizeErrors auto-discovers subst-tokenize error fixtures.
-// Spec Goal 2: error position must fall within the offending ${...} body.
-// All fixtures are single-line, so we assert Line == 1 and that Col falls
-// within the [substStart, substEnd] byte span of the ${...} token.
-func TestSubstTokenizeErrors(t *testing.T) {
-	expectedDir := filepath.Join("testdata", "expected", "subst-tokenize")
-	entries, err := os.ReadDir(expectedDir)
+// checkSubstTokenizeErrorPosition asserts spec Goal 2: the error position
+// falls within the offending ${...} body. All fixtures are single-line, so it
+// asserts Line == 1 and that Col falls within the [substStart, substEnd] byte
+// span of the ${...} token.
+func checkSubstTokenizeErrorPosition(t *testing.T, c fixtureCase) {
+	t.Helper()
+	data, err := os.ReadFile(c.path)
 	if err != nil {
-		t.Fatal("subst-tokenize error fixtures missing — run `make testdata`")
+		t.Fatal(err)
 	}
-	ran := 0
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, "-expected-error.json") {
-			continue
+	_, err = hocon.ParseString(string(data))
+	if err == nil {
+		t.Fatalf("expected error for %s", c.stem)
+	}
+	var pe *hocon.ParseError
+	if !errors.As(err, &pe) {
+		// Non-ParseError: check the message contains "line 1" for position evidence.
+		if !strings.Contains(err.Error(), "line 1") {
+			t.Errorf("%s: error message does not mention line 1: %v", c.stem, err)
 		}
-		confName := strings.Replace(name, "-expected-error.json", ".conf", 1)
-		ran++
-		t.Run(confName+"_should_error", func(t *testing.T) {
-			confPath := filepath.Join("testdata", "hocon", "subst-tokenize", confName)
-			if _, err := os.Stat(confPath); os.IsNotExist(err) {
-				t.Skipf("conf not found: %s", confPath)
-				return
-			}
-			data, err := os.ReadFile(confPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = hocon.ParseString(string(data))
-			if err == nil {
-				t.Fatalf("expected error for %s", confName)
-			}
-			// Spec Goal 2: error position must fall within the offending ${...} body.
-			// All fixtures are single-line. Compute the ${...} span from fixture data
-			// and assert pe.Col falls within [minCol, maxCol] (1-based columns).
-			var pe *hocon.ParseError
-			if errors.As(err, &pe) {
-				if pe.Line != 1 {
-					t.Errorf("%s: expected error at line 1, got line %d (err: %v)", confName, pe.Line, err)
-				}
-				// Find the ${ in the fixture.
-				substStart := strings.Index(string(data), "${")
-				if substStart < 0 {
-					t.Fatalf("%s: no ${ in fixture", confName)
-				}
-				// Find the matching } (if missing, treat EOF as end for unterminated subst).
-				var substEnd int
-				if idx := strings.Index(string(data[substStart:]), "}"); idx >= 0 {
-					substEnd = substStart + idx
-				} else {
-					substEnd = len(data) - 1
-				}
-				// Convert to 1-based columns (on line 1, col == byte offset + 1).
-				minCol := substStart + 1
-				maxCol := substEnd + 1
-				if pe.Col < minCol || pe.Col > maxCol {
-					t.Errorf("%s: error col %d not in ${...} range [%d, %d] (err: %v)",
-						confName, pe.Col, minCol, maxCol, err)
-				}
-			} else {
-				// Non-ParseError: check the message contains "line 1" for position evidence.
-				msg := err.Error()
-				if !strings.Contains(msg, "line 1") {
-					t.Errorf("%s: error message does not mention line 1: %v", confName, err)
-				}
-			}
-		})
+		return
 	}
-	if ran == 0 {
-		t.Fatal("no subst-tokenize error fixtures found — run `make testdata`")
+	if pe.Line != 1 {
+		t.Errorf("%s: expected error at line 1, got line %d (err: %v)", c.stem, pe.Line, err)
+	}
+	// Find the ${ in the fixture.
+	substStart := strings.Index(string(data), "${")
+	if substStart < 0 {
+		t.Fatalf("%s: no ${ in fixture", c.stem)
+	}
+	// Find the matching } (if missing, treat EOF as end for unterminated subst).
+	substEnd := len(data) - 1
+	if idx := strings.Index(string(data[substStart:]), "}"); idx >= 0 {
+		substEnd = substStart + idx
+	}
+	// Convert to 1-based columns (on line 1, col == byte offset + 1).
+	minCol, maxCol := substStart+1, substEnd+1
+	if pe.Col < minCol || pe.Col > maxCol {
+		t.Errorf("%s: error col %d not in ${...} range [%d, %d] (err: %v)", c.stem, pe.Col, minCol, maxCol, err)
 	}
 }
 

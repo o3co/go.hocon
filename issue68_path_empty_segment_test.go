@@ -26,125 +26,25 @@
 // "`k` = 1" as a key. Parens `(` `)` are deliberately NOT in the forbidden
 // set (xx.hocon#34) and are untouched here.
 //
-// Fixtures: testdata/hocon/path-empty-segment/pe01-pe08 and
-// testdata/hocon/unquoted-forbidden/uf01-uf04 (xx.hocon SHA e4e9d64).
-// Expected: testdata/expected/{path-empty-segment,unquoted-forbidden}/,
-// where `<stem>.error` means "must fail" and `<stem>-expected.json` means
-// "must succeed with this value".
+// Fixtures: testdata/hocon/path-empty-segment/ and
+// testdata/hocon/unquoted-forbidden/, every fixture fetched (runFixtureGroup).
 
 package hocon_test
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	hocon "github.com/o3co/go.hocon"
 )
 
-const (
-	peConfDir     = "testdata/hocon/path-empty-segment"
-	peExpectedDir = "testdata/expected/path-empty-segment"
-	ufConfDir     = "testdata/hocon/unquoted-forbidden"
-	ufExpectedDir = "testdata/expected/unquoted-forbidden"
-)
-
-// runSidecarFixtures drives every .conf in confDir against its sidecar in
-// expectedDir: `<stem>.error` demands a parse error, `<stem>-expected.json`
-// demands a successful parse whose value matches the JSON. A fixture with
-// neither sidecar is a fixture-author error or a stale `make testdata`.
-func runSidecarFixtures(t *testing.T, label, confDir, expectedDir string) {
-	t.Helper()
-
-	if _, err := os.Stat(confDir); os.IsNotExist(err) {
-		t.Skipf("%s fixtures missing at %s; run `make testdata`", label, confDir)
-	}
-	if _, err := os.Stat(expectedDir); os.IsNotExist(err) {
-		t.Skipf("%s expected dir missing at %s; run `make testdata`", label, expectedDir)
-	}
-
-	entries, err := os.ReadDir(confDir)
-	if err != nil {
-		t.Fatalf("ReadDir(%s): %v", confDir, err)
-	}
-
-	ran := 0
-	for _, e := range entries {
-		name := e.Name()
-		// `<stem>-inner.conf` is an include target of a sibling fixture,
-		// not a fixture of its own.
-		if !strings.HasSuffix(name, ".conf") || strings.HasSuffix(name, "-inner.conf") {
-			continue
-		}
-		stem := strings.TrimSuffix(name, ".conf")
-		// `<id>-inner.conf` is the xx.hocon convention for a file that another
-		// fixture includes: it is not a fixture of its own and has no sidecar.
-		if strings.HasSuffix(stem, "-inner") {
-			continue
-		}
-		confPath := filepath.Join(confDir, name)
-		errorSidecar := filepath.Join(expectedDir, stem+".error")
-		jsonSidecar := filepath.Join(expectedDir, stem+"-expected.json")
-
-		switch {
-		case fileExists(errorSidecar):
-			ran++
-			t.Run(stem+"/must-error", func(t *testing.T) {
-				if _, parseErr := hocon.ParseFile(confPath); parseErr == nil {
-					t.Errorf("%s: expected a parse error (per %s), got success", stem, errorSidecar)
-				}
-			})
-		case fileExists(jsonSidecar):
-			ran++
-			t.Run(stem+"/must-parse-ok", func(t *testing.T) {
-				cfg, parseErr := hocon.ParseFile(confPath)
-				if parseErr != nil {
-					t.Fatalf("ParseFile(%s): %v (fixture has %s, so it must parse)", confPath, parseErr, jsonSidecar)
-				}
-
-				expectedData, readErr := os.ReadFile(jsonSidecar)
-				if readErr != nil {
-					t.Fatalf("ReadFile(%s): %v", jsonSidecar, readErr)
-				}
-				var want any
-				if jsonErr := json.Unmarshal(expectedData, &want); jsonErr != nil {
-					t.Fatalf("Unmarshal expected JSON (%s): %v", jsonSidecar, jsonErr)
-				}
-
-				got := make(map[string]any)
-				if unmarshalErr := cfg.Unmarshal(&got); unmarshalErr != nil {
-					t.Fatalf("cfg.Unmarshal: %v", unmarshalErr)
-				}
-				if !jsonEqual(got, want) {
-					gotPretty, _ := json.MarshalIndent(got, "", "  ")
-					t.Errorf("%s: result mismatch\ngot:\n%s\nwant:\n%s", stem, gotPretty, expectedData)
-				}
-			})
-		default:
-			t.Errorf("%s: no sidecar for %s in %s (fixture-author error or stale testdata fetch)", label, stem, expectedDir)
-		}
-	}
-
-	if ran == 0 {
-		t.Errorf("no %s fixtures were tested; check %s and %s", label, confDir, expectedDir)
-	}
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
-// TestS11_7_PathEmptySegmentFixtures drives pe01–pe08.
+// TestS11_7_PathEmptySegmentFixtures drives every path-empty-segment fixture.
 func TestS11_7_PathEmptySegmentFixtures(t *testing.T) {
-	runSidecarFixtures(t, "path-empty-segment", peConfDir, peExpectedDir)
+	runFixtureGroup(t, fixtureGroup{name: "path-empty-segment"})
 }
 
-// TestS8_1_UnquotedForbiddenFixtures drives uf01–uf04.
+// TestS8_1_UnquotedForbiddenFixtures drives every unquoted-forbidden fixture.
 func TestS8_1_UnquotedForbiddenFixtures(t *testing.T) {
-	runSidecarFixtures(t, "unquoted-forbidden", ufConfDir, ufExpectedDir)
+	runFixtureGroup(t, fixtureGroup{name: "unquoted-forbidden"})
 }
 
 // TestIssue68_KeyPathEmptySegmentRejected covers the gap: adjacent, leading and

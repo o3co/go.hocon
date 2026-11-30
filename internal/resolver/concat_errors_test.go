@@ -13,20 +13,18 @@
 // Convention:
 //   - testdata/expected/concat-errors/<name>.error  → fixture must resolve-error
 //   - testdata/expected/concat-errors/<name>-expected.json → fixture must succeed;
-//     not validated for value equality here (that is covered by lightbend_test.go
-//     TestLightbendExpected patterns); we only assert no error.
-//   - ce05: no expected file present in xx.hocon — skipped by fixture-driven test;
-//     covered by TestSpecS10_13_ObjectPlusScalarErrors unit test.
+//     only the absence of an error is asserted here, not the value.
+//   - a fixture with neither sidecar fails.
 package resolver_test
 
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/o3co/go.hocon/internal/parser"
 	"github.com/o3co/go.hocon/internal/resolver"
+	"github.com/o3co/go.hocon/internal/testfixtures"
 )
 
 const (
@@ -53,30 +51,19 @@ func resolveErrFromFile(t *testing.T, confPath string) (*resolver.Result, error)
 //   - fixtures with a .error sidecar in expected/concat-errors/ must produce a
 //     resolve or parse error.
 //   - fixtures with a -expected.json sidecar must resolve without error.
-//   - fixtures with no sidecar at all are skipped (currently only ce05).
+//   - a fixture with no sidecar fails: it would otherwise pass unchecked.
 func TestConcatErrorsFixtures(t *testing.T) {
-	if _, err := os.Stat(concatErrorsExpectedDir); os.IsNotExist(err) {
-		t.Skipf("concat-errors expected dir not found — run `make testdata` first: %s", concatErrorsExpectedDir)
-		return
+	if err := testfixtures.NonEmptyDir(concatErrorsExpectedDir); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(concatErrorsConfDir); os.IsNotExist(err) {
-		t.Skipf("concat-errors conf dir not found at %s", concatErrorsConfDir)
-		return
-	}
-
-	entries, err := os.ReadDir(concatErrorsConfDir)
+	stems, err := testfixtures.Stems(concatErrorsConfDir, ".conf")
 	if err != nil {
-		t.Fatalf("ReadDir(%s): %v", concatErrorsConfDir, err)
+		t.Fatal(err)
 	}
 
 	ran := 0
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, ".conf") {
-			continue
-		}
-		stem := strings.TrimSuffix(name, ".conf")
-		confPath := filepath.Join(concatErrorsConfDir, name)
+	for _, stem := range stems {
+		confPath := filepath.Join(concatErrorsConfDir, stem+".conf")
 
 		// Determine expected outcome from sidecar files.
 		errorSidecar := filepath.Join(concatErrorsExpectedDir, stem+".error")
@@ -106,10 +93,8 @@ func TestConcatErrorsFixtures(t *testing.T) {
 				}
 			})
 		default:
-			// No sidecar — skip.
-			t.Run(stem+"/no-sidecar-skip", func(t *testing.T) {
-				t.Skipf("%s: no expected sidecar in %s; skipping fixture-driven test", stem, concatErrorsExpectedDir)
-			})
+			// No sidecar: it would pass unchecked.
+			t.Errorf("%s: no sidecar in %s", stem, concatErrorsExpectedDir)
 		}
 	}
 

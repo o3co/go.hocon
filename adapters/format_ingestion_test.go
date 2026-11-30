@@ -57,7 +57,7 @@ type envFixture struct {
 func TestFormatIngestionFixtures(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(fixtureRoot, "manifest.json"))
 	if err != nil {
-		t.Skipf("format-ingestion fixtures missing: %v", err)
+		t.Fatalf("format-ingestion fixtures missing (%v) — run `make testdata` at the repository root", err)
 	}
 	var m manifest
 	if err := json.Unmarshal(raw, &m); err != nil {

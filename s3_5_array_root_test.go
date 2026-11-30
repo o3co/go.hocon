@@ -198,34 +198,23 @@ func TestS3_5_NonRootArraysUnaffected(t *testing.T) {
 	}
 }
 
-// TestS3_5_ArrayRoot_Conformance loops the xx.hocon array-root fixtures
-// (ar01-ar03, .error sidecars — Lightbend WrongType ground truth).
-// ar03-inner.conf is a sibling include-target, not a standalone fixture.
+// TestS3_5_ArrayRoot_Conformance drives every array-root fixture against its
+// .error sidecar (Lightbend WrongType ground truth); go.hocon's error must
+// also name the array-at-file-root condition. ar03-inner.conf is an include
+// target, not a fixture.
 func TestS3_5_ArrayRoot_Conformance(t *testing.T) {
-	fixtureDir := filepath.Join("testdata", "hocon", "array-root")
-	if _, err := os.Stat(fixtureDir); err != nil {
-		t.Skipf("array-root fixtures missing at %s; run `make testdata` (requires xx.hocon#64)", fixtureDir)
-	}
-	entries, err := filepath.Glob(filepath.Join(fixtureDir, "ar*.conf"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, conf := range entries {
-		conf := conf
-		name := filepath.Base(conf)
-		if strings.HasSuffix(name, "-inner.conf") {
-			continue
-		}
-		t.Run(name, func(t *testing.T) {
-			_, err := hocon.ParseFile(conf)
+	runFixtureGroup(t, fixtureGroup{
+		name: "array-root",
+		check: func(t *testing.T, c fixtureCase) {
+			_, err := hocon.ParseFile(c.path)
 			if err == nil {
-				t.Fatalf("%s: expected array-at-file-root error, got nil", name)
+				t.Fatalf("%s: expected array-at-file-root error, got nil", c.stem)
 			}
 			if !strings.Contains(err.Error(), "array") || !strings.Contains(err.Error(), "file root") {
-				t.Errorf("%s: error must name the array-at-file-root condition, got: %v", name, err)
+				t.Errorf("%s: error must name the array-at-file-root condition, got: %v", c.stem, err)
 			}
-		})
-	}
+		},
+	})
 }
 
 // TestS3_5_NestedIncludeNamesInnermostFile pins that a nested include chain

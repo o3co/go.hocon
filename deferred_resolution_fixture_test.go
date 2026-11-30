@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/o3co/go.hocon"
+	"github.com/o3co/go.hocon/internal/testfixtures"
 	"github.com/o3co/go.hocon/internal/yamlscenario"
 )
 
@@ -178,6 +179,14 @@ const xx139KnownGap = "o3co/xx.hocon#139 (resolution-model §8.3): a cycle of op
 	"field only — fixed by the resolution layer (o3co/xx.hocon#67 window); py: o3co/py.hocon#67"
 
 func TestDeferredResolutionFixtures(t *testing.T) {
+	// The guard: a missing or empty fetch fails here. runDRFixtures itself
+	// accepts an empty directory, for the gap-state tests.
+	if _, err := testfixtures.Stems(drYAMLDir, ".yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if err := testfixtures.NonEmptyDir(drExpectedDir); err != nil {
+		t.Fatal(err)
+	}
 	runDRFixtures(t, drYAMLDir, drKnownGaps)
 }
 
@@ -303,6 +312,10 @@ func reportFailure(t scenarioT, kind failureKind, format string, args ...any) {
 				return
 			}
 		}
+		if len(rec.expected) == 0 {
+			rec.failures = append(rec.failures, kind.String()+": "+fmt.Sprintf(format, args...))
+			return
+		}
 		rec.failures = append(rec.failures, kind.String()+" (not expected for this gap): "+fmt.Sprintf(format, args...))
 		return
 	}
@@ -351,6 +364,15 @@ func runKnownGap(t *testing.T, id, yamlPath string, gap knownGap) {
 // fails the test without aborting the test binary.
 func recordScenario(t *testing.T, id, yamlPath string, kinds []failureKind) *gapRecorder {
 	t.Helper()
+	return recordRun(t, kinds, func(st scenarioT) { runScenario(st, id, yamlPath) })
+}
+
+// recordRun runs check against a gapRecorder expecting kinds, on a goroutine
+// of its own so that a Fatalf ends only the check. A panic in check is
+// recorded as a failure of no expected kind, so it fails the test without
+// aborting the test binary.
+func recordRun(t *testing.T, kinds []failureKind, check func(scenarioT)) *gapRecorder {
+	t.Helper()
 	rec := &gapRecorder{t: t, expected: kinds}
 	done := make(chan struct{})
 	go func() {
@@ -360,7 +382,7 @@ func recordScenario(t *testing.T, id, yamlPath string, kinds []failureKind) *gap
 				rec.failures = append(rec.failures, fmt.Sprintf("panic: %v", p))
 			}
 		}()
-		runScenario(rec, id, yamlPath)
+		check(rec)
 	}()
 	<-done
 	return rec
@@ -370,13 +392,13 @@ func recordScenario(t *testing.T, id, yamlPath string, kinds []failureKind) *gap
 // run is not exactly the gap's failure, otherwise the skip message.
 func gapVerdict(id string, gap knownGap, rec *gapRecorder) (failure, skip string) {
 	if err := checkGapEntry(gap); err != nil {
-		return fmt.Sprintf("scenario %s: drKnownGaps entry %v: fix the entry", id, err), ""
+		return fmt.Sprintf("%s: known-gap entry %v: fix the entry", id, err), ""
 	}
 	if len(rec.failures) > 0 {
-		return fmt.Sprintf("scenario %s (known gap, but failed for another reason):\n%s", id, strings.Join(rec.failures, "\n")), ""
+		return fmt.Sprintf("%s (known gap, but failed for another reason):\n%s", id, strings.Join(rec.failures, "\n")), ""
 	}
 	if len(rec.mismatches) == 0 {
-		return fmt.Sprintf("scenario %s: listed in drKnownGaps but passes — remove the entry (%s)", id, gap.reason), ""
+		return fmt.Sprintf("%s: listed as a known gap but passes — remove the entry (%s)", id, gap.reason), ""
 	}
 	var closed []string
 	for _, k := range gap.kinds {
@@ -385,7 +407,7 @@ func gapVerdict(id string, gap knownGap, rec *gapRecorder) (failure, skip string
 		}
 	}
 	if len(closed) > 0 {
-		return fmt.Sprintf("scenario %s: drKnownGaps lists %s, which no longer fail — remove them (%s)\n%s",
+		return fmt.Sprintf("%s: the known gap lists %s, which no longer fail — remove them (%s)\n%s",
 			id, strings.Join(closed, ", "), gap.reason, strings.Join(rec.mismatches, "\n")), ""
 	}
 	return "", fmt.Sprintf("known gap: %s\n%s", gap.reason, strings.Join(rec.mismatches, "\n"))

@@ -13,7 +13,7 @@
 // JSON baseline, not HOCON-normative — the former reject-posture was revoked
 // 2026-07-23 (xx.hocon E10). Confirmed by the Lightbend reference
 // implementation, whose "Empty document" error is ConfigSyntax.JSON-only.
-// Fixtures: testdata/hocon/empty-file/ef01-ef06 (from xx.hocon); the {}
+// Fixtures: testdata/hocon/empty-file/ (every fixture fetched); the {}
 // -expected.json sidecars are normative — no per-impl override applies.
 //
 // Positive guards: "{}", "a = 1", and "# comment\na = 1" must also succeed.
@@ -21,44 +21,27 @@
 package hocon_test
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	hocon "github.com/o3co/go.hocon"
 )
 
-// s3_1EmptyFixtures lists the names of empty-file fixtures (without extension).
-var s3_1EmptyFixtures = []string{
-	"ef01-empty",
-	"ef02-whitespace-only",
-	"ef03-newlines-only",
-	"ef04-comment-only",
-	"ef05-bom-only",
-	"ef06-mixed-ws-comment",
-}
-
-// TestS3_1_EmptyFile_ParsesToEmptyObject asserts that each empty-file fixture
-// parses successfully to an empty config, matching the {} expected sidecars.
+// TestS3_1_EmptyFile_ParsesToEmptyObject drives every empty-file fixture:
+// each must parse to an empty config, matching its {} expected sidecar, and
+// have no key.
 func TestS3_1_EmptyFile_ParsesToEmptyObject(t *testing.T) {
-	fixtureDir := filepath.Join("testdata", "hocon", "empty-file")
-	if _, err := os.Stat(fixtureDir); err != nil {
-		t.Skipf("empty-file fixtures missing at %s; run `make testdata`", fixtureDir)
-	}
-
-	for _, name := range s3_1EmptyFixtures {
-		name := name
-		t.Run(name, func(t *testing.T) {
-			confPath := filepath.Join(fixtureDir, name+".conf")
-			cfg, err := hocon.ParseFile(confPath)
+	runFixtureGroup(t, fixtureGroup{
+		name: "empty-file",
+		check: func(t *testing.T, c fixtureCase) {
+			cfg, err := hocon.ParseFile(c.path)
 			if err != nil {
-				t.Fatalf("ParseFile(%s): expected empty config per corrected S3.1, got error: %v", confPath, err)
+				t.Fatalf("ParseFile(%s): expected empty config per corrected S3.1, got error: %v", c.path, err)
 			}
 			if keys := cfg.Keys(); len(keys) != 0 {
-				t.Errorf("ParseFile(%s): expected empty config, got keys %v", confPath, keys)
+				t.Errorf("ParseFile(%s): expected empty config, got keys %v", c.path, keys)
 			}
-		})
-	}
+		},
+	})
 }
 
 // TestS3_1_EmptyDocument_DeferredParse pins the deferred-resolution path

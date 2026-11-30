@@ -1,0 +1,332 @@
+// Copyright 2026 1o1 Co. Ltd.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+
+package hocon_test
+
+// The runner every xx.hocon fixture group shares.
+//
+// `make testdata` fetches each group into testdata/hocon/<group>/ and its
+// sidecars into testdata/expected/<group>/; xx.hocon is their only source,
+// and nothing under either directory is committed. runFixtureGroup lists the
+// group's directory instead of naming fixtures, so a fixture xx.hocon adds is
+// run as soon as it is fetched. A missing or empty directory fails the run.
+//
+// Each fixture <stem><ext> is checked against its one sidecar:
+//
+//   - <stem>-expected.json: it must load, to that JSON;
+//   - <stem>.error or <stem>-expected-error.json: it must fail to load.
+//
+// Assertions of go.hocon's own (a getter's value, an error's wording) are
+// overrides, keyed by fixture ID, run after the sidecar check. A fixture with
+// neither a sidecar nor an override fails: it would otherwise pass unchecked.
+// A `<id>-inner` stem without a sidecar is an include target, not a fixture.
+//
+// A fixture go.hocon does not pass yet is a typed known gap (knownGap, the
+// mechanism the deferred-resolution runner uses): it holds only while the
+// fixture fails with exactly the gap's kind, so a gap that closes fails the
+// run until its entry is removed.
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	hocon "github.com/o3co/go.hocon"
+	"github.com/o3co/go.hocon/internal/testfixtures"
+)
+
+const (
+	fixtureRoot  = "testdata/hocon"
+	expectedRoot = "testdata/expected"
+)
+
+// pendingStepB marks a resolution-model case the xx.hocon runner contract
+// skips: its expected file is the E23 final value, which needs window step (b)
+// (resolution-model/README.md, docs/fixture-conventions.md).
+const pendingStepB = "-pending-step-b"
+
+// fixtureCase is one fixture file of a group.
+type fixtureCase struct {
+	id, stem string
+	path     string // the fixture file
+	expected string // the group's sidecar directory
+}
+
+func (c fixtureCase) sidecar(suffix string) string {
+	return filepath.Join(c.expected, c.stem+suffix)
+}
+
+// fixtureGroup is how one group runs. Keys of overrides, gaps, skips and
+// inputs are fixture IDs, or whole stems where several fixtures share an ID
+// (the Lightbend root mirror's test13-*).
+type fixtureGroup struct {
+	name       string // directory under testdata/hocon/; "" is the Lightbend root mirror
+	ext        string // ".conf" when empty
+	noExpected bool   // xx.hocon ships no testdata/expected/<name>/ (overrides only)
+
+	// dir and expectedDir replace the fetched directories (the runner's own tests).
+	dir, expectedDir string
+
+	inputs    map[string]string                          // stem → why it is an input of other fixtures, not a fixture
+	skips     map[string]string                          // key → why the fixture is not run
+	prepare   func(t *testing.T, c fixtureCase)          // runs first (env-var-list's .env sidecar)
+	load      func(c fixtureCase) (*hocon.Config, error) // hocon.ParseFile when nil
+	check     func(t *testing.T, c fixtureCase)          // an assertion of go.hocon's own on every fixture
+	overrides map[string]func(t *testing.T, c fixtureCase)
+	gaps      map[string]knownGap
+}
+
+func (g fixtureGroup) dirs() (dir, expected string) {
+	dir, expected = g.dir, g.expectedDir
+	if dir == "" {
+		dir = filepath.Join(fixtureRoot, g.name)
+	}
+	if expected == "" {
+		expected = filepath.Join(expectedRoot, g.name)
+	}
+	return dir, expected
+}
+
+// fixturePlan is what a group runs: its fixtures, and the gaps whose fixture
+// is not on disk yet (not yet published: neither a pass nor a fail).
+type fixturePlan struct {
+	cases       []fixtureCase
+	unpublished []string
+}
+
+// planFixtureGroup lists g's fixtures. It fails when the fetch is broken (a
+// directory missing or empty) and when an entry of g is wrong: an override,
+// skip or input that names no fixture, a key two fixtures share, or a gap
+// whose kind is not a sidecar outcome.
+func planFixtureGroup(g fixtureGroup) (fixturePlan, error) {
+	ext := g.ext
+	if ext == "" {
+		ext = ".conf"
+	}
+	dir, expected := g.dirs()
+	stems, err := testfixtures.Stems(dir, ext)
+	if err != nil {
+		return fixturePlan{}, err
+	}
+	if !g.noExpected {
+		if err := testfixtures.NonEmptyDir(expected); err != nil {
+			return fixturePlan{}, err
+		}
+	}
+
+	var problems []string
+	keys := slices.Concat(slices.Collect(maps.Keys(g.overrides)), slices.Collect(maps.Keys(g.skips)), slices.Collect(maps.Keys(g.inputs)))
+	if unknown := testfixtures.Unknown(stems, keys); len(unknown) > 0 {
+		problems = append(problems, fmt.Sprintf("override, skip or input %v names no fixture in %s", unknown, dir))
+	}
+	byID := map[string]int{}
+	for _, s := range stems {
+		if !testfixtures.IsIncludeTarget(s) {
+			byID[testfixtures.ID(s)]++
+		}
+	}
+	for _, k := range slices.Concat(keys, slices.Collect(maps.Keys(g.gaps))) {
+		if byID[k] > 1 && !slices.Contains(stems, k) {
+			problems = append(problems, fmt.Sprintf("key %s is the ID of %d fixtures: key them by stem", k, byID[k]))
+		}
+	}
+	var plan fixturePlan
+	for _, k := range slices.Sorted(maps.Keys(g.gaps)) {
+		if err := checkSidecarGapEntry(g.gaps[k]); err != nil {
+			problems = append(problems, fmt.Sprintf("known gap %s: %v", k, err))
+		}
+		if len(testfixtures.Unknown(stems, []string{k})) > 0 {
+			plan.unpublished = append(plan.unpublished, k)
+		}
+	}
+	if len(problems) > 0 {
+		slices.Sort(problems)
+		return fixturePlan{}, fmt.Errorf("%s: %s", dir, strings.Join(problems, "; "))
+	}
+
+	for _, s := range stems {
+		c := fixtureCase{id: testfixtures.ID(s), stem: s, path: filepath.Join(dir, s+ext), expected: expected}
+		if _, ok := g.inputs[s]; ok {
+			continue
+		}
+		if kind, _, _ := findSidecar(c); kind == noSidecar && testfixtures.IsIncludeTarget(s) {
+			continue
+		}
+		plan.cases = append(plan.cases, c)
+	}
+	if len(plan.cases) == 0 {
+		return fixturePlan{}, fmt.Errorf("%s holds no fixture, only inputs and include targets — the fetch is broken; run `make testdata`", dir)
+	}
+	return plan, nil
+}
+
+// checkSidecarGapEntry requires a sidecar fixture's gap to list one kind,
+// the outcome a sidecar check can have.
+func checkSidecarGapEntry(gap knownGap) error {
+	if err := checkGapEntry(gap); err != nil {
+		return err
+	}
+	if len(gap.kinds) != 1 || !slices.Contains([]failureKind{failErrorExpected, failStepError, failJSON}, gap.kinds[0]) {
+		return fmt.Errorf("lists %v; a sidecar fixture fails with one of %q, %q or %q",
+			gap.kinds, failErrorExpected, failStepError, failJSON)
+	}
+	return nil
+}
+
+// lookup finds c's entry in m: by stem, then by ID.
+func lookup[V any](m map[string]V, c fixtureCase) (V, bool) {
+	if v, ok := m[c.stem]; ok {
+		return v, true
+	}
+	v, ok := m[c.id]
+	return v, ok
+}
+
+// runFixtureGroup runs every fixture of g as a subtest named by its stem.
+func runFixtureGroup(t *testing.T, g fixtureGroup) {
+	t.Helper()
+	plan, err := planFixtureGroup(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range plan.cases {
+		t.Run(c.stem, func(t *testing.T) { runFixtureCase(t, g, c) })
+	}
+	for _, k := range plan.unpublished {
+		t.Run(k, func(t *testing.T) { t.Skipf("known gap, fixture not yet published (%s)", g.gaps[k].reason) })
+	}
+}
+
+func runFixtureCase(t *testing.T, g fixtureGroup, c fixtureCase) {
+	t.Helper()
+	if strings.HasSuffix(c.stem, pendingStepB) {
+		t.Skip("pending-step-b: skipped per the xx.hocon runner contract — its expected value needs window step (b)")
+	}
+	if reason, ok := lookup(g.skips, c); ok {
+		t.Skip(reason)
+	}
+	if g.prepare != nil {
+		g.prepare(t, c)
+	}
+	kind, sidecar, err := findSidecar(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	override, hasOverride := lookup(g.overrides, c)
+	gap, isGap := lookup(g.gaps, c)
+	var gapSkip string
+	switch {
+	case kind == noSidecar && isGap:
+		t.Fatalf("%s: a known gap types a sidecar outcome, and %s has no sidecar in %s", c.id, c.stem, c.expected)
+	case kind == noSidecar && !hasOverride && g.check == nil:
+		t.Fatalf("%s has no sidecar in %s and no override: it would pass unchecked", c.path, c.expected)
+	case kind != noSidecar:
+		var kinds []failureKind
+		if isGap {
+			kinds = gap.kinds
+		}
+		rec := recordRun(t, kinds, func(st scenarioT) { checkSidecar(st, g, c, kind, sidecar) })
+		if isGap {
+			failure, skip := gapVerdict(c.stem, gap, rec)
+			if failure != "" {
+				t.Fatal(failure)
+			}
+			gapSkip = skip
+		} else if len(rec.failures) > 0 {
+			t.Fatal(strings.Join(rec.failures, "\n"))
+		}
+	}
+	if g.check != nil {
+		g.check(t, c)
+	}
+	if hasOverride {
+		override(t, c)
+	}
+	if gapSkip != "" {
+		t.Skip(gapSkip)
+	}
+}
+
+type sidecarKind int
+
+const (
+	noSidecar sidecarKind = iota
+	jsonSidecar
+	errorSidecar
+)
+
+// findSidecar returns c's sidecar. More than one is a fixture-author error.
+func findSidecar(c fixtureCase) (sidecarKind, string, error) {
+	var found []string
+	kind := noSidecar
+	for _, s := range []struct {
+		suffix string
+		kind   sidecarKind
+	}{{"-expected.json", jsonSidecar}, {".error", errorSidecar}, {"-expected-error.json", errorSidecar}} {
+		if p := c.sidecar(s.suffix); fileExists(p) {
+			found = append(found, p)
+			kind = s.kind
+		}
+	}
+	switch len(found) {
+	case 0:
+		return noSidecar, "", nil
+	case 1:
+		return kind, found[0], nil
+	}
+	return noSidecar, "", fmt.Errorf("%s has %d sidecars %v; want one", c.stem, len(found), found)
+}
+
+// checkSidecar checks c against its sidecar, reporting each failure with the
+// kind a known gap types it by: failErrorExpected (an error sidecar, and the
+// fixture loads), failStepError (a JSON sidecar, and the fixture fails to
+// load) or failJSON (it loads, to another value).
+func checkSidecar(st scenarioT, g fixtureGroup, c fixtureCase, kind sidecarKind, sidecar string) {
+	st.Helper()
+	load := g.load
+	if load == nil {
+		load = func(c fixtureCase) (*hocon.Config, error) { return hocon.ParseFile(c.path) }
+	}
+	cfg, err := load(c)
+	if kind == errorSidecar {
+		if err == nil {
+			reportFailure(st, failErrorExpected, "%s loads, and %s expects an error", c.path, sidecar)
+		}
+		return
+	}
+	if err != nil {
+		fatalFailure(st, failStepError, "%s: %v (%s expects it to load)", c.path, err, sidecar)
+	}
+	data, err := os.ReadFile(sidecar)
+	if err != nil {
+		st.Fatalf("%v", err)
+	}
+	var want any
+	if err := json.Unmarshal(data, &want); err != nil {
+		st.Fatalf("%s: %v", sidecar, err)
+	}
+	got := make(map[string]any)
+	if err := cfg.Unmarshal(&got); err != nil {
+		fatalFailure(st, failStepError, "%s: Unmarshal: %v", c.path, err)
+	}
+	if !jsonEqual(got, want) {
+		gotJSON, _ := json.MarshalIndent(normalizeForJSON(got), "", "  ")
+		wantJSON, _ := json.MarshalIndent(want, "", "  ")
+		reportFailure(st, failJSON, "%s: mismatch\ngot:\n%s\nwant:\n%s", c.path, gotJSON, wantJSON)
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}

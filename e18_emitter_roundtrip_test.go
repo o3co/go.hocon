@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	hocon "github.com/o3co/go.hocon"
+	"github.com/o3co/go.hocon/internal/testfixtures"
 )
 
 // E18 — the shared emitter round-trip corpus (xx.hocon
@@ -24,9 +25,12 @@ import (
 // trees, never as text. See xx.hocon docs/extra-spec-conventions.md §E18.
 func TestE18EmitterRoundTripCorpus(t *testing.T) {
 	dir := filepath.Join("testdata", "emitter-roundtrip")
+	if _, err := testfixtures.Stems(dir, ".json"); err != nil {
+		t.Fatal(err)
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Skip("emitter-roundtrip corpus not synced — run `make testdata`")
+		t.Fatal(err)
 	}
 	ran := 0
 	for _, e := range entries {

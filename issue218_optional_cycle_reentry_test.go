@@ -13,7 +13,7 @@
 // new progress as an unbreakable cycle; the full fix is the resolver
 // redesign in o3co/xx.hocon#67 / #125. Expected values are Lightbend 1.4.9.
 //
-// Fixtures: testdata/hocon/optional-cycle-repeat/oc01–oc06 (o3co/xx.hocon#136).
+// Fixtures: testdata/hocon/optional-cycle-repeat/ (o3co/xx.hocon#136).
 
 package hocon_test
 
@@ -28,10 +28,9 @@ import (
 	hocon "github.com/o3co/go.hocon"
 )
 
-// TestIssue218_OptionalCycleRepeatFixtures drives oc01–oc06.
+// TestIssue218_OptionalCycleRepeatFixtures drives every optional-cycle-repeat fixture.
 func TestIssue218_OptionalCycleRepeatFixtures(t *testing.T) {
-	runSidecarFixtures(t, "optional-cycle-repeat",
-		"testdata/hocon/optional-cycle-repeat", "testdata/expected/optional-cycle-repeat")
+	runFixtureGroup(t, fixtureGroup{name: "optional-cycle-repeat"})
 }
 
 func TestIssue218_UnbreakableCycleThroughPriors(t *testing.T) {

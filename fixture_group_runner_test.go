@@ -1,0 +1,162 @@
+// Copyright 2026 1o1 Co. Ltd.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+
+package hocon_test
+
+// Tests of runFixtureGroup's planning and verdicts, on synthetic groups.
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// syntheticGroup writes files (name → content) into a fixture directory and
+// an expected directory, and returns a group over them.
+func syntheticGroup(t *testing.T, fixtures, expected map[string]string) fixtureGroup {
+	t.Helper()
+	g := fixtureGroup{name: "synthetic", dir: t.TempDir(), expectedDir: t.TempDir()}
+	for dir, files := range map[string]map[string]string{g.dir: fixtures, g.expectedDir: expected} {
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return g
+}
+
+func planStems(p fixturePlan) []string {
+	var stems []string
+	for _, c := range p.cases {
+		stems = append(stems, c.stem)
+	}
+	return stems
+}
+
+func TestFixtureGroupPlan(t *testing.T) {
+	g := syntheticGroup(t,
+		map[string]string{
+			"zz01-a.conf": "a = 1", "zz01-inner.conf": "b = 2", "zz02-b.conf": "a = 2",
+			"zz03-input.conf": "c = 3", "zz04-inner.conf": "d = 4", "README.md": "",
+		},
+		map[string]string{"zz01-a-expected.json": `{"a":1}`, "zz02-b.error": "", "zz04-inner-expected.json": `{"d":4}`})
+	g.inputs = map[string]string{"zz03-input": "an input"}
+	g.gaps = map[string]knownGap{"zz09": {"stand-in", []failureKind{failJSON}}}
+	plan, err := planFixtureGroup(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// zz01-inner has no sidecar: an include target. zz04-inner has one: a fixture.
+	if got, want := planStems(plan), []string{"zz01-a", "zz02-b", "zz04-inner"}; !slices.Equal(got, want) {
+		t.Errorf("cases = %v, want %v", got, want)
+	}
+	if !slices.Equal(plan.unpublished, []string{"zz09"}) {
+		t.Errorf("unpublished = %v, want [zz09] (a gap whose fixture is not on disk yet)", plan.unpublished)
+	}
+}
+
+// A broken fetch and a wrong entry each fail the plan.
+func TestFixtureGroupPlanErrors(t *testing.T) {
+	ok := map[string]string{"zz01-a.conf": "a = 1", "zz01-a.x.conf": "a = 2"}
+	sidecars := map[string]string{"zz01-a-expected.json": `{"a":1}`}
+	for _, tc := range []struct {
+		name   string
+		mutate func(g *fixtureGroup)
+		want   string
+	}{
+		{"missing directory", func(g *fixtureGroup) { g.dir = filepath.Join(g.dir, "absent") }, "is missing"},
+		{"no fixture", func(g *fixtureGroup) { g.ext = ".yaml" }, "holds no *.yaml"},
+		{"missing expected directory", func(g *fixtureGroup) { g.expectedDir = filepath.Join(g.expectedDir, "absent") }, "is missing"},
+		{"override names no fixture", func(g *fixtureGroup) {
+			g.overrides = map[string]func(*testing.T, fixtureCase){"zz07": nil}
+		}, "[zz07] names no fixture"},
+		{"key two fixtures share", func(g *fixtureGroup) { g.skips = map[string]string{"zz01": "x"} }, "ID of 2 fixtures"},
+		{"gap of no sidecar kind", func(g *fixtureGroup) {
+			g.gaps = map[string]knownGap{"zz01-a": {"stand-in", []failureKind{failGetter}}}
+		}, "a sidecar fixture fails with one of"},
+		{"gap of two kinds", func(g *fixtureGroup) {
+			g.gaps = map[string]knownGap{"zz01-a": {"stand-in", []failureKind{failJSON, failStepError}}}
+		}, "a sidecar fixture fails with one of"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := syntheticGroup(t, ok, sidecars)
+			tc.mutate(&g)
+			if _, err := planFixtureGroup(g); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+	t.Run("only include targets", func(t *testing.T) {
+		g := syntheticGroup(t, map[string]string{"zz01-inner.conf": ""}, sidecars)
+		if _, err := planFixtureGroup(g); err == nil || !strings.Contains(err.Error(), "holds no fixture") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+// The sidecar check types each failure the way a known gap lists it, and a
+// gap holds only while the fixture fails with exactly its kind.
+func TestFixtureGroupSidecarVerdicts(t *testing.T) {
+	g := syntheticGroup(t,
+		map[string]string{
+			"zz01-ok.conf": "a = 1", "zz02-mismatch.conf": "a = 2", "zz03-loads.conf": "a = 1",
+			"zz04-fails.conf": "a = ${missing}", "zz05-two.conf": "a = 1",
+		},
+		map[string]string{
+			"zz01-ok-expected.json": `{"a":1}`, "zz02-mismatch-expected.json": `{"a":1}`, "zz03-loads.error": "",
+			"zz04-fails-expected.json": `{"a":1}`, "zz05-two-expected.json": `{"a":1}`, "zz05-two.error": "",
+		})
+	plan, err := planFixtureGroup(fixtureGroup{name: g.name, dir: g.dir, expectedDir: g.expectedDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]fixtureCase{}
+	for _, c := range plan.cases {
+		cases[c.id] = c
+	}
+	run := func(id string, kinds []failureKind) *gapRecorder {
+		c := cases[id]
+		kind, sidecar, err := findSidecar(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return recordRun(t, kinds, func(st scenarioT) { checkSidecar(st, g, c, kind, sidecar) })
+	}
+
+	if rec := run("zz01", nil); len(rec.failures) > 0 {
+		t.Errorf("zz01 passes, got %v", rec.failures)
+	}
+	for id, want := range map[string]failureKind{"zz02": failJSON, "zz03": failErrorExpected, "zz04": failStepError} {
+		gap := knownGap{"stand-in", []failureKind{want}}
+		if failure, skip := gapVerdict(id, gap, run(id, gap.kinds)); failure != "" || skip == "" {
+			t.Errorf("%s: a gap of kind %q should hold, got failure %q", id, want, failure)
+		}
+		if rec := run(id, nil); len(rec.failures) != 1 || !strings.HasPrefix(rec.failures[0], want.String()+": ") {
+			t.Errorf("%s without a gap: failures = %v, want one %q failure", id, rec.failures, want)
+		}
+	}
+	for _, tc := range []struct {
+		id   string
+		gap  knownGap
+		want string
+	}{
+		{"zz01", knownGap{"stand-in", []failureKind{failJSON}}, "passes — remove the entry"},
+		{"zz02", knownGap{"stand-in", []failureKind{failStepError}}, "not expected for this gap"},
+		{"zz04", knownGap{"stand-in", []failureKind{failJSON}}, "not expected for this gap"},
+	} {
+		if failure, _ := gapVerdict(tc.id, tc.gap, run(tc.id, tc.gap.kinds)); !strings.Contains(failure, tc.want) {
+			t.Errorf("%s under %v: failure = %q, want it to contain %q", tc.id, tc.gap.kinds, failure, tc.want)
+		}
+	}
+	if _, _, err := findSidecar(cases["zz05"]); err == nil || !strings.Contains(err.Error(), "2 sidecars") {
+		t.Errorf("zz05 has two sidecars: err = %v", err)
+	}
+}

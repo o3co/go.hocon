@@ -7,8 +7,8 @@
 //     http://www.apache.org/licenses/LICENSE-2.0
 
 // S23.4 — .properties dotted-key conflict: object wins over scalar (HOCON.md L1485).
-// Fixtures: testdata/hocon/properties-conflict/pc01-pc04.properties (from xx.hocon, SHA 5beedfa).
-// Expected: testdata/expected/properties-conflict/pc0N-expected.json.
+// Fixtures: testdata/hocon/properties-conflict/*.properties (every fixture fetched from xx.hocon).
+// Expected: testdata/expected/properties-conflict/<stem>-expected.json.
 //
 // The fixtures are loaded via ParseString with a temporary inline include directive
 // so that propsToObjectVal() is exercised through the real resolver path.
@@ -16,7 +16,6 @@
 package hocon_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,81 +24,21 @@ import (
 	hocon "github.com/o3co/go.hocon"
 )
 
-// pcFixture describes a properties-conflict conformance fixture.
-type pcFixture struct {
-	name string
+// loadPropertiesViaInclude loads a .properties fixture through an inline
+// `include file("…")`, so that the real resolver path is what gets checked.
+func loadPropertiesViaInclude(c fixtureCase) (*hocon.Config, error) {
+	abs, err := filepath.Abs(c.path)
+	if err != nil {
+		return nil, err
+	}
+	return hocon.ParseString(fmt.Sprintf(`include file(%q)`, filepath.ToSlash(abs)))
 }
 
-var pcFixtures = []pcFixture{
-	{"pc01-forward"},
-	{"pc02-reverse"},
-	{"pc03-deep-forward"},
-	{"pc04-deep-reverse"},
-}
-
-func confPathPC(name string) string {
-	return filepath.Join("testdata", "hocon", "properties-conflict", name+".properties")
-}
-
-func expectedPathPC(name string) string {
-	return filepath.Join("testdata", "expected", "properties-conflict", name+"-expected.json")
-}
-
-// TestS23_4_PC_ObjectWins asserts that each properties-conflict fixture resolves to
-// its expected JSON sidecar, where conflicting dotted keys yield objects, not scalars.
+// TestS23_4_PC_ObjectWins drives every properties-conflict fixture: each must
+// resolve to its expected JSON, where conflicting dotted keys yield objects,
+// not scalars.
 func TestS23_4_PC_ObjectWins(t *testing.T) {
-	fixtureDir := filepath.Join("testdata", "hocon", "properties-conflict")
-	if _, err := os.Stat(fixtureDir); err != nil {
-		t.Skipf("properties-conflict fixtures missing at %s; run `make testdata`", fixtureDir)
-	}
-	expectedDir := filepath.Join("testdata", "expected", "properties-conflict")
-	if _, err := os.Stat(expectedDir); err != nil {
-		t.Skipf("properties-conflict expected JSON missing at %s; run `make testdata`", expectedDir)
-	}
-
-	for _, fx := range pcFixtures {
-		fx := fx
-		t.Run(fx.name, func(t *testing.T) {
-			propsPath := confPathPC(fx.name)
-			if _, err := os.Stat(propsPath); err != nil {
-				t.Skipf("fixture %s not found: %v", propsPath, err)
-			}
-			expectedPath := expectedPathPC(fx.name)
-
-			// Load the .properties file via an inline include directive.
-			absPath, err := filepath.Abs(propsPath)
-			if err != nil {
-				t.Fatalf("Abs(%s): %v", propsPath, err)
-			}
-			slashPath := filepath.ToSlash(absPath)
-			src := fmt.Sprintf(`include file("%s")`, slashPath)
-
-			cfg, err := hocon.ParseString(src)
-			if err != nil {
-				t.Fatalf("ParseString(include %s): %v", propsPath, err)
-			}
-
-			expectedData, err := os.ReadFile(expectedPath)
-			if err != nil {
-				t.Fatalf("ReadFile(%s): %v", expectedPath, err)
-			}
-			var want any
-			if err := json.Unmarshal(expectedData, &want); err != nil {
-				t.Fatalf("parse expected JSON %s: %v", expectedPath, err)
-			}
-
-			got := make(map[string]any)
-			if err := cfg.Unmarshal(&got); err != nil {
-				t.Fatalf("Unmarshal: %v", err)
-			}
-
-			if !jsonEqual(got, want) {
-				gotJSON, _ := json.MarshalIndent(got, "", "  ")
-				wantJSON, _ := json.MarshalIndent(want, "", "  ")
-				t.Errorf("mismatch\ngot:\n%s\nwant:\n%s", gotJSON, wantJSON)
-			}
-		})
-	}
+	runFixtureGroup(t, fixtureGroup{name: "properties-conflict", ext: ".properties", load: loadPropertiesViaInclude})
 }
 
 // TestS23_4_InlineForwardOrder verifies the object-wins rule inline (forward order).

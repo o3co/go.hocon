@@ -16,16 +16,18 @@
 //     (value equality is exercised by resolver-layer lightbend tests, not here)
 //   - implErrors: fixtures where xx.hocon has no sidecar (Lightbend silently accepts)
 //     but go.hocon enforces a parse error per strict HOCON.md L570 posture.
-//   - fixtures with no sidecar and not in implErrors → skipped.
+//   - fixtures with no sidecar and not in implErrors → fail.
 package parser_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/o3co/go.hocon/internal/parser"
+	"github.com/o3co/go.hocon/internal/testfixtures"
 )
 
 const (
@@ -36,41 +38,34 @@ const (
 // implErrors lists fixtures that xx.hocon classifies as Lightbend-quirk
 // silent-accept (no .error sidecar) but go.hocon enforces as parse errors per
 // HOCON.md L570 strict-spec posture.
+// Keyed by fixture ID.
 var implErrors = map[string]bool{
-	"ir03-include-dot-foo-equals": true,
-	"ir04-include-nested-object":  true,
+	"ir03": true, // ir03-include-dot-foo-equals
+	"ir04": true, // ir04-include-nested-object
 }
 
 // TestIncludeReservationFixtures drives all ir01–ir14 fixtures and asserts:
 //   - fixtures with a .error sidecar (or in implErrors) must produce a parse error.
 //   - fixtures with a -expected.json sidecar must parse without error.
-//   - fixtures with no sidecar and not in implErrors are skipped.
+//   - a fixture with no sidecar and not in implErrors fails.
 func TestIncludeReservationFixtures(t *testing.T) {
-	if _, err := os.Stat(irExpectedDir); os.IsNotExist(err) {
-		t.Skipf("include-reservation expected dir not found — run `make testdata` first: %s", irExpectedDir)
-		return
+	if err := testfixtures.NonEmptyDir(irExpectedDir); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(irConfDir); os.IsNotExist(err) {
-		t.Skipf("include-reservation conf dir not found at %s", irConfDir)
-		return
-	}
-
-	entries, err := os.ReadDir(irConfDir)
+	stems, err := testfixtures.Stems(irConfDir, ".conf")
 	if err != nil {
-		t.Fatalf("ReadDir(%s): %v", irConfDir, err)
+		t.Fatal(err)
+	}
+	if unknown := testfixtures.Unknown(stems, slices.Collect(maps.Keys(implErrors))); len(unknown) > 0 {
+		t.Errorf("implErrors %v names no fixture in %s", unknown, irConfDir)
 	}
 
 	ran := 0
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, ".conf") {
-			continue
-		}
-		stem := strings.TrimSuffix(name, ".conf")
-		confPath := filepath.Join(irConfDir, name)
+	for _, stem := range stems {
+		confPath := filepath.Join(irConfDir, stem+".conf")
 
 		// Skip inner files (included by ir05/ir09 include statements).
-		if strings.HasSuffix(stem, "-inner") {
+		if testfixtures.IsIncludeTarget(stem) {
 			continue
 		}
 
@@ -81,7 +76,7 @@ func TestIncludeReservationFixtures(t *testing.T) {
 		_, hasErrorSidecar := os.Stat(errorSidecar)
 		_, hasJSON := os.Stat(jsonSidecar)
 
-		isImplError := implErrors[stem]
+		isImplError := implErrors[testfixtures.ID(stem)]
 
 		switch {
 		case hasErrorSidecar == nil || isImplError:
@@ -120,11 +115,8 @@ func TestIncludeReservationFixtures(t *testing.T) {
 				}
 			})
 		default:
-			// No sidecar and not an implError — skip.
-			stem := stem
-			t.Run(stem+"/no-sidecar-skip", func(t *testing.T) {
-				t.Skipf("%s: no expected sidecar in %s; skipping fixture-driven test", stem, irExpectedDir)
-			})
+			// No sidecar and not an implError: it would pass unchecked.
+			t.Errorf("%s: no sidecar in %s and not in implErrors", stem, irExpectedDir)
 		}
 	}
 

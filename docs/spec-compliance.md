@@ -525,7 +525,7 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
   classification on a miss). Landed in lockstep with ts.hocon / py.hocon / rs.hocon.
 
 - **S13a.13** `a = ${?a}foo` resolves to `"foo"` (look-back undefined) — §Self-Referential (L841)
-  tests: internal/resolver/resolver_test.go (TestSpecS13a_13_OptionalSelfRefUndefinedBecomesEmpty, TestSpecS13a_13_SelfRefLookback), s13a13_self_ref_lookback_test.go (TestS13a13_SelfRefLookback_Success, TestS13a13_SelfRefLookback_Errors)
+  tests: internal/resolver/resolver_test.go (TestSpecS13a_13_OptionalSelfRefUndefinedBecomesEmpty, TestSpecS13a_13_SelfRefLookback), s13a13_self_ref_lookback_test.go (TestS13a13_SelfRefLookback_Fixtures)
   status: ✅ (cleared in Phase 6 cluster #3f, [#68](https://github.com/o3co/go.hocon/issues/68))
 
   Chain length ≥ 3 (e.g. `a = ${a} [...]` repeated): until v1.5.0 the resolver crashed on top-level / object / include-chain forms and errored on nested-path form. Fixed in v1.5.1 by folding `${key}` references in the saved prior at assignment time so the recorded prior is always self-ref-free. ([#118](https://github.com/o3co/go.hocon/issues/118))
@@ -552,31 +552,31 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
 ### S13c. List values from environment variables
 
 - **S13c.1** `${X[]}` looks up `X_0`, `X_1`, ... env vars — §List values from env (L900)
-  tests: s13c_env_var_list_test.go (TestS13c_SuccessFixtures/ev01-basic, ev02-stops-at-gap, ev06-concat-prepend, ev07-concat-append, ev08-self-append, ev09-whitespace-before-suffix, ev10-empty-string-element, ev11-include-context); internal/resolver/resolver_test.go (TestResolveEnvList_Basic)
+  tests: s13c_env_var_list_test.go (TestS13c_Fixtures/ev01-basic, ev02-stops-at-gap, ev06-concat-prepend, ev07-concat-append, ev08-self-append, ev09-whitespace-before-suffix, ev10-empty-string-element, ev11-include-context); internal/resolver/resolver_test.go (TestResolveEnvList_Basic)
   status: ✅
 
 - **S13c.2** Stops at first missing index — §List values from env (L905)
-  tests: s13c_env_var_list_test.go (TestS13c_SuccessFixtures/ev02-stops-at-gap); internal/resolver/resolver_test.go (TestResolveEnvList_Basic)
+  tests: s13c_env_var_list_test.go (TestS13c_Fixtures/ev02-stops-at-gap); internal/resolver/resolver_test.go (TestResolveEnvList_Basic)
   status: ✅
 
 - **S13c.3** `${X[]}` no elements → required error — §List values from env (L910)
-  tests: s13c_env_var_list_test.go (TestS13c_ErrorFixtures/ev03-required-no-elements); internal/resolver/resolver_test.go (TestResolveEnvList_NoScalarFallback_Required)
+  tests: s13c_env_var_list_test.go (TestS13c_Fixtures/ev03-required-no-elements); internal/resolver/resolver_test.go (TestResolveEnvList_NoScalarFallback_Required)
   status: ✅
 
 - **S13c.4** `${?X[]}` no elements → undefined / removed — §List values from env (L912)
-  tests: s13c_env_var_list_test.go (TestS13c_SuccessFixtures/ev04-optional-no-elements); internal/resolver/resolver_test.go (TestResolveEnvList_OptionalEmpty)
+  tests: s13c_env_var_list_test.go (TestS13c_Fixtures/ev04-optional-no-elements); internal/resolver/resolver_test.go (TestResolveEnvList_OptionalEmpty)
   status: ✅
 
 - **S13c.5** `[]` suffix supported only for env vars (not config / sys props) — §List values from env (L902)
-  tests: internal/resolver/resolver_test.go (TestResolveEnvList_NoScalarFallback_Required, TestResolveEnvList_NoScalarFallback_Optional); s13c_env_var_list_test.go (TestS13c_SuccessFixtures/ev05-config-defined-wins — E6 path: config lookup wins before env-list branch runs)
+  tests: internal/resolver/resolver_test.go (TestResolveEnvList_NoScalarFallback_Required, TestResolveEnvList_NoScalarFallback_Optional); s13c_env_var_list_test.go (TestS13c_Fixtures/ev05-config-defined-wins — E6 path: config lookup wins before env-list branch runs)
   status: ✅ — listSuffix=true branch in resolveSubst runs before scalar env fallback; resolveEnvList returns ResolveError (required) or nil (optional) when no _0 element present, without consulting the bare scalar env key
 
 - **E6** Config-defined wins over env-var list (extra-spec convention E6)
-  tests: s13c_env_var_list_test.go (TestS13c_SuccessFixtures/ev05-config-defined-wins)
+  tests: s13c_env_var_list_test.go (TestS13c_Fixtures/ev05-config-defined-wins)
   status: ✅ — config lookup runs before listSuffix branch; returns config value directly when found
 
 - **E7** ASCII space/tab allowed between path and `[]` suffix (extra-spec convention E7)
-  tests: s13c_env_var_list_test.go (TestS13c_SuccessFixtures/ev09-whitespace-before-suffix); internal/lexer/lexer_test.go (TestSubstPayload_ListSuffix_SubTests/space-before-suffix, tab-before-suffix)
+  tests: s13c_env_var_list_test.go (TestS13c_Fixtures/ev09-whitespace-before-suffix); internal/lexer/lexer_test.go (TestSubstPayload_ListSuffix_SubTests/space-before-suffix, tab-before-suffix)
   status: ✅ — pendingWs discarded at `[` arm in parseSubstBody; only ASCII 0x20/0x09 (no newline, no NBSP)
 
 ## S14. Includes
@@ -739,37 +739,37 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
 ## S15. Numerically-indexed objects to arrays
 
 - **S15.1** `{"0":"a","1":"b"}` → `["a","b"]` when array context — §Conversion (L1191)
-  tests: config_test.go (TestSpec_S15_1_NumericObjectToArray); numeric_array_test.go (TestS15_Fixture_na01_BasicAccessor)
+  tests: config_test.go (TestSpec_S15_1_NumericObjectToArray); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na01)
   status: ✅
   note: fixed in fix/s15-numeric-obj-array (#71) via `numericObjectToArray` helper called from `getArray`.
 
 - **S15.2** Conversion is lazy (only on type-required access) — §Conversion (L1204)
-  tests: config_test.go (TestSpec_S15_2_ConversionIsLazy); numeric_array_test.go (TestS15_Fixture_na02_LazyGetObject)
+  tests: config_test.go (TestSpec_S15_2_ConversionIsLazy); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na02)
   status: ✅
   note: fixed in fix/s15-numeric-obj-array (#71). Conversion fires in two places: array-typed accessors (`getArray`/`lookupArray`, used by `Get*Slice` / `Get*SliceOption`) AND resolution-time array concat (`joinPair` in `internal/resolver/resolver.go` — when an Array meets an Object). `GetConfig`/`GetConfigOption` and `Has` remain lazy and do not trigger conversion.
 
 - **S15.3** Conversion in concatenation when list expected — §Conversion (L1210)
-  tests: config_test.go (TestSpec_S15_3_ConversionInConcatenation); numeric_array_test.go (TestS15_Fixture_na03a_ConcatLeftList, na03b, na03c, na03d)
+  tests: config_test.go (TestSpec_S15_3_ConversionInConcatenation); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na03a, na03b, na03c, na03d)
   status: ✅
   note: fixed in fix/s15-numeric-obj-array (#71). `joinPair` in `internal/resolver/resolver.go` (replacing the earlier `concatArraysPermissive`) calls `numericObjectToArray` on any ObjectVal when the partner is an Array; `concatTwoArrays` then performs the array-array merge. Multi-piece concat (`na03d`) follows true left-to-right pairwise fold per Lightbend `consolidate`.
 
 - **S15.4** Empty object NOT converted — §Conversion (L1212)
-  tests: config_test.go (TestSpec_S15_4_EmptyObjectNotConverted); numeric_array_test.go (TestS15_Fixture_na04_EmptyNotConverted)
+  tests: config_test.go (TestSpec_S15_4_EmptyObjectNotConverted); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na04)
   status: ✅
   note: `numericObjectToArray` has an explicit empty-object guard (`len(obj.keys) == 0` → return nil, false). Previously passed incidentally; now backed by explicit logic.
 
 - **S15.5** Non-integer keys ignored during conversion — §Conversion (L1214)
-  tests: config_test.go (TestSpec_S15_5_NonIntegerKeysIgnored); numeric_array_test.go (TestS15_Fixture_na05_NonIntKeysIgnored)
+  tests: config_test.go (TestSpec_S15_5_NonIntegerKeysIgnored); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na05)
   status: ✅
   note: fixed in fix/s15-numeric-obj-array (#71). Pre-filter regex `^(0|[1-9][0-9]*)$` rejects non-integer keys; only eligible keys contribute to the array.
 
 - **S15.6** Missing indices compacted in resulting array — §Conversion (L1216)
-  tests: config_test.go (TestSpec_S15_6_MissingIndicesCompacted); numeric_array_test.go (TestS15_Fixture_na06_GapCompaction)
+  tests: config_test.go (TestSpec_S15_6_MissingIndicesCompacted); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na06)
   status: ✅
   note: fixed in fix/s15-numeric-obj-array (#71). Eligible entries are sorted by integer key then projected linearly — gaps are naturally eliminated.
 
 - **S15.7** Sorted by integer key value — §Conversion (L1216)
-  tests: config_test.go (TestSpec_S15_7_SortedByIntegerKey); numeric_array_test.go (TestS15_Fixture_na07_SortByKey)
+  tests: config_test.go (TestSpec_S15_7_SortedByIntegerKey); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na07)
   status: ✅
   note: fixed in fix/s15-numeric-obj-array (#71). `sort.Slice` on parsed integer keys ensures correct order regardless of insertion order.
 
@@ -832,7 +832,7 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
   status: ✅
 
 - **S18.4** String with no unit → interpreted with default unit — §Units format (L1290)
-  tests: spec_phase5_test.go (TestSpec_S18_4_StringNoUnit_Pin, TestSpec_S18_4_StringNoUnit_Spec); spec_s18_units_default_test.go (TestUnitsDefault_Duration, TestUnitsDefault_Bytes, TestUnitsDefault_Negative; ud14–ud20 / ub09–ub13 exponent forms)
+  tests: spec_phase5_test.go (TestSpec_S18_4_StringNoUnit_Pin, TestSpec_S18_4_StringNoUnit_Spec); spec_s18_units_default_test.go (TestUnitsDefault_Fixtures; ud14–ud20 / ub09–ub13 exponent forms)
   status: ✅ — fixed in Phase 6 #3d; parseDuration/parseBytes now treat bare-number strings as default unit (ms / bytes). Free rider: S18.1 co-fixed. Closes #81.
 
 ## S19. Duration format
@@ -872,11 +872,11 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
 ## S20. Period format
 
 - **S20.1** `d` / `day` / `days` — §Period Format (L1327)
-  tests: spec_s18_units_default_test.go (TestUnitsDefault_Period), period_test.go (TestGetPeriodE_Forms)
+  tests: spec_s18_units_default_test.go (TestUnitsDefault_Fixtures), period_test.go (TestGetPeriodE_Forms)
   status: ✅ — In scope since 2026-10-15 (was ➖). `GetPeriod` / `hocon.Period` added at parity with rs.hocon and py.hocon, which already exposed a period API, so the out-of-scope rationale (no implementation exposes one) no longer held.
 
 - **S20.2** `w` / `week` / `weeks` — §Period Format (L1328)
-  tests: period_test.go (TestGetPeriodE_Forms), spec_s18_units_default_test.go (TestUnitsDefault_Period up05)
+  tests: period_test.go (TestGetPeriodE_Forms), spec_s18_units_default_test.go (TestUnitsDefault_Fixtures/up05)
   status: ✅ — In scope since 2026-10-15 (was ➖); see S20.1.
 
 - **S20.3** `m` / `mo` / `month` / `months` — §Period Format (L1329)

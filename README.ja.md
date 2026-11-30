@@ -480,7 +480,7 @@ Apple M4 Pro 上で `go test -bench`（Go 組み込みのベンチマーク）�
 | --- | --- |
 | 仕様全体（out-of-scope を含む） | **92.4%** |
 | In-scope のみ | **100.0%** |
-| Lightbend `equiv01`–`equiv05` + `test01`–`test13` | 合格（`TestLightbendEquiv` / `TestLightbendSuite`。`TestLightbendExpected` の `*-expected.json` の比較のうち 3 つは理由を明記して除外: `test01` は環境依存、`test02` と `test03` は Lightbend 1.4.6 との既知の差異） |
+| Lightbend `equiv01`–`equiv05` + `test01`–`test13` | 合格（`TestLightbendEquiv` / `TestLightbendRootMirror`。`*-expected.json` の比較のうち 2 つは理由を明記して除外: `test01` は環境依存、`test03` はそれを include し、Lightbend 1.4.6 との既知の差異もある） |
 | [hocon2](https://github.com/o3co/hocon2) 準拠テスト（JSON/YAML/TOML/Properties 出力） | 合格 |
 
 ## フォーマットアダプタ

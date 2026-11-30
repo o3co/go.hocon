@@ -407,8 +407,8 @@ a = ${a}[3, 4]
 
 func TestConfig_BOM_ParseFile(t *testing.T) {
 	path := filepath.Join("testdata", "hocon", "bom.conf")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("bom.conf not found")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("%v — run `make testdata` to fetch it from xx.hocon", err)
 	}
 	cfg, err := hocon.ParseFile(path)
 	if err != nil {
