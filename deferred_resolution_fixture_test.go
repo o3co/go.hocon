@@ -440,8 +440,61 @@ func executeStep(i int, step yamlscenario.Step, artefacts map[string]*hocon.Conf
 	}
 }
 
+// errorOnlyKeys are the expect keys that apply only to outcome: error.
+func errorOnlyKeys(e yamlscenario.Expect) []string {
+	var keys []string
+	if e.ErrorAt != nil {
+		keys = append(keys, "errorAt")
+	}
+	if e.ErrorCategory != "" {
+		keys = append(keys, "errorCategory")
+	}
+	if e.ErrorContains != "" {
+		keys = append(keys, "errorContains")
+	}
+	return keys
+}
+
+// successOnlyKeys are the expect keys that apply only to outcome: success.
+func successOnlyKeys(e yamlscenario.Expect) []string {
+	var keys []string
+	if e.JSON != "" {
+		keys = append(keys, "json")
+	}
+	if e.IsResolved != nil {
+		keys = append(keys, "isResolved")
+	}
+	if len(e.Getter) > 0 {
+		keys = append(keys, "getter")
+	}
+	return keys
+}
+
+// rejectInapplicableExpect fails a scenario whose expect cannot be checked:
+// a key of the other outcome, which the runner would skip, so it would pass
+// unchecked (go.hocon#245), or json with isResolved: false, which can never
+// pass. Each failure has kind "other", which no known gap can list.
+func rejectInapplicableExpect(t scenarioT, id string, sc yamlscenario.Scenario) {
+	t.Helper()
+	keys, other := errorOnlyKeys(sc.Expect), "error"
+	if sc.Expect.Outcome == "error" {
+		keys, other = successOnlyKeys(sc.Expect), "success"
+	}
+	if len(keys) > 0 {
+		reportFailure(t, failOther, "scenario %s: expect %v apply only to outcome: %s, and this scenario expects %s — they would be skipped",
+			id, keys, other, sc.Expect.Outcome)
+	}
+	// json is the resolved tree, so it cannot go with isResolved: false: such
+	// a scenario can never pass, and a gap listing JSON would keep it forever.
+	if sc.Expect.JSON != "" && sc.Expect.IsResolved != nil && !*sc.Expect.IsResolved {
+		reportFailure(t, failOther, "scenario %s: expect json with isResolved: false — json is the resolved tree", id)
+	}
+}
+
 func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts map[string]*hocon.Config, finalName string, stepErrors []error) {
 	t.Helper()
+	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
+	rejectInapplicableExpect(t, id, sc)
 	for i, e := range stepErrors {
 		if e != nil {
 			if isRunnerError(e) {
@@ -457,7 +510,22 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 	if sc.Expect.IsResolved != nil && cfg.IsResolved() != *sc.Expect.IsResolved {
 		reportFailure(t, failIsResolved, "scenario %s: isResolved = %v, want %v", id, cfg.IsResolved(), *sc.Expect.IsResolved)
 	}
-	if sc.Expect.JSON != "" && cfg.IsResolved() {
+	switch {
+	case sc.Expect.JSON == "":
+	case !cfg.IsResolved():
+		// The tree cannot be rendered, so the JSON expectation is not met
+		// (go.hocon#246): a failure, not a skip. The expectation is still
+		// checked first: a malformed one is a fixture error no gap absorbs.
+		expected, err := loadExpectedJSON(id)
+		if err != nil {
+			expected = []byte(sc.Expect.JSON)
+		}
+		if !json.Valid(expected) {
+			t.Errorf("scenario %s: expected JSON is not valid JSON: %s", id, expected)
+			return
+		}
+		reportFailure(t, failJSON, "scenario %s: json expected, but the config is unresolved", id)
+	default:
 		expectedJSON, err := loadExpectedJSON(id)
 		if err == nil {
 			compareJSON(t, id, expectedJSON, cfg)
@@ -472,6 +540,8 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 
 func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors []error) {
 	t.Helper()
+	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
+	rejectInapplicableExpect(t, id, sc)
 	idx := -1
 	var firstErr error
 	for i, e := range stepErrors {
