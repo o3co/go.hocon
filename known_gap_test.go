@@ -48,14 +48,16 @@ const (
 	failKeptForm                         // model corpora: the allowUnresolved kept form differs
 	failKeptWeight                       // model corpora: its written-out weight differs
 	failTimeout                          // model corpora: a mode ran past its time budget
+	failNotLimit                         // an o3co-limit .error case fails, but not with a resolution-limit error
 )
 
 // sidecarGapKinds are the outcomes a sidecar check can fail with.
-var sidecarGapKinds = []failureKind{failErrorExpected, failStepError, failJSON}
+var sidecarGapKinds = []failureKind{failErrorExpected, failStepError, failJSON, failNotLimit}
 
 func (k failureKind) String() string {
 	return [...]string{"other", "JSON", "error expected", "isResolved", "getter", "step error", "error category",
-		"int getter", "double getter", "int decode", "double decode", "kept form", "kept weight", "time budget"}[k]
+		"int getter", "double getter", "int decode", "double decode", "kept form", "kept weight", "time budget",
+		"not a limit error"}[k]
 }
 
 // knownGap is a fixture go.hocon does not pass yet, and the failure kinds

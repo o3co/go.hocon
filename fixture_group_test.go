@@ -50,10 +50,53 @@ const (
 	expectedRoot = "testdata/expected"
 )
 
-// pendingStepB marks a resolution-model case the xx.hocon runner contract
-// skips: its expected file is the E23 final value, which needs window step (b)
-// (resolution-model/README.md, docs/fixture-conventions.md).
-const pendingStepB = "-pending-step-b"
+// expectationKinds are the kind: values an .expectation.md sidecar may have
+// (xx.hocon docs/fixture-conventions.md, "Resolution-model fixtures"). A kind
+// outside the list, a misspelled o3co-limit say, would make a limit case count
+// as an ordinary one.
+var expectationKinds = map[string]bool{
+	"e23-order": true, "e23-view-reentry": true, "e23-memo": true, "e23-cycle-break": true,
+	"o3co-J1": true, "o3co-J2": true, "o3co-J3": true, "o3co-J4": true, "o3co-J5": true,
+	"o3co-J7": true, "o3co-J8": true, "o3co-J10": true, "o3co-limit": true,
+}
+
+// modelErrorClass starts the class line of an .error the reference model
+// wrote; such a case has an .expectation.md, which says why.
+const modelErrorClass = "Exception class: o3co reference model"
+
+// caseExpectation is the kind of c's .expectation.md sidecar (next to the
+// fixture), "" when it has none. A sidecar without a kind: line or with a kind
+// outside expectationKinds, and an .error the reference model wrote with no
+// sidecar, are fixture faults.
+func caseExpectation(c fixtureCase, kind sidecarKind, sidecar string) (string, error) {
+	path := filepath.Join(filepath.Dir(c.path), c.stem+".expectation.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		if kind == errorSidecar {
+			text, err := os.ReadFile(sidecar)
+			if err != nil {
+				return "", err
+			}
+			if strings.HasPrefix(string(text), modelErrorClass) {
+				return "", fmt.Errorf("%s was written by the reference model, and %s has no .expectation.md to say why", sidecar, c.stem)
+			}
+		}
+		return "", nil
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if k, ok := strings.CutPrefix(strings.TrimSpace(line), "kind:"); ok {
+			k = strings.TrimSpace(k)
+			if !expectationKinds[k] {
+				return "", fmt.Errorf("%s: kind %q is not one of fixture-conventions' kinds", path, k)
+			}
+			return k, nil
+		}
+	}
+	return "", fmt.Errorf("%s has no kind: line", path)
+}
 
 // fixtureCase is one fixture file of a group.
 type fixtureCase struct {
@@ -108,7 +151,7 @@ type fixturePlan struct {
 // directory missing or empty) and when an entry of g is wrong: an override or
 // skip that names no fixture, an input that names no file, a key two
 // fixtures share, a gap whose kind is not a sidecar outcome, and a gap on a
-// fixture that never runs (an input, or a pending-step-b case).
+// fixture that never runs (an input or an include target).
 func planFixtureGroup(g fixtureGroup) (fixturePlan, error) {
 	ext := g.ext
 	if ext == "" {
@@ -167,11 +210,6 @@ func planFixtureGroup(g fixtureGroup) (fixturePlan, error) {
 		}
 		switch {
 		case len(testfixtures.Unknown(caseStems, []string{k})) == 0:
-			for _, c := range plan.cases {
-				if (c.stem == k || c.id == k) && strings.HasSuffix(c.stem, pendingStepB) {
-					problems = append(problems, fmt.Sprintf("known gap %s is on %s, which the runner contract skips", k, c.stem))
-				}
-			}
 		case len(testfixtures.Unknown(stems, []string{k})) == 0:
 			problems = append(problems, fmt.Sprintf("known gap %s is on an input or include target, which never runs", k))
 		default:
@@ -224,9 +262,8 @@ func runFixtureGroup(t *testing.T, g fixtureGroup) {
 
 func runFixtureCase(t *testing.T, g fixtureGroup, c fixtureCase) {
 	t.Helper()
-	if strings.HasSuffix(c.stem, pendingStepB) {
-		t.Skip("pending-step-b: skipped per the xx.hocon runner contract — its expected value needs window step (b)")
-	}
+	// Every case runs: the runner contract has no skip by name (a
+	// -pending-step-b case is checked like any other).
 	if reason, ok := lookup(g.skips, c); ok {
 		t.Skip(reason)
 	}
@@ -242,15 +279,23 @@ func runFixtureCase(t *testing.T, g fixtureGroup, c fixtureCase) {
 	if problem := unsidecarredProblem(c, kind, hasOverride, isGap); problem != "" {
 		t.Fatal(problem)
 	}
+	expectation, err := caseExpectation(c, kind, sidecar)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var gapSkip string
 	if kind != noSidecar {
 		var kinds []failureKind
 		if isGap {
 			kinds = gap.kinds
 		}
-		rec := recordRun(t, kinds, func(st scenarioT) { checkSidecar(st, g, c, kind, sidecar) })
+		rec := recordRun(t, kinds, func(st scenarioT) { checkSidecar(st, g, c, kind, sidecar, expectation) })
 		if isGap {
 			failure, skip := gapVerdict(c.stem, gap, rec)
+			if failure == "" {
+				pin, _ := lookup(corpusGapPins[g.name], c)
+				failure = pinVerdict(c.stem, pin, rec)
+			}
 			if failure != "" {
 				t.Fatal(failure)
 			}
@@ -318,9 +363,11 @@ func findSidecar(c fixtureCase) (sidecarKind, string, error) {
 
 // checkSidecar checks c against its sidecar, reporting each failure with the
 // kind a known gap types it by: failErrorExpected (an error sidecar, and the
-// fixture loads), failStepError (a JSON sidecar, and the fixture fails to
-// load) or failJSON (it loads, to another value).
-func checkSidecar(st scenarioT, g fixtureGroup, c fixtureCase, kind sidecarKind, sidecar string) {
+// fixture loads), failNotLimit (an o3co-limit case, by its expectation, fails
+// with another error than a resolution limit: resolution-model's runner
+// contract), failStepError (a JSON sidecar, and the fixture fails to load)
+// or failJSON (it loads, to another value).
+func checkSidecar(st scenarioT, g fixtureGroup, c fixtureCase, kind sidecarKind, sidecar, expectation string) {
 	st.Helper()
 	load := g.load
 	if load == nil {
@@ -328,8 +375,11 @@ func checkSidecar(st scenarioT, g fixtureGroup, c fixtureCase, kind sidecarKind,
 	}
 	cfg, err := load(c)
 	if kind == errorSidecar {
-		if err == nil {
+		switch {
+		case err == nil:
 			reportFailure(st, failErrorExpected, "%s loads, and %s expects an error", c.path, sidecar)
+		case expectation == "o3co-limit" && categoryOf(err) != catResolutionLimit:
+			reportFailure(st, failNotLimit, "%s: %v (an o3co-limit case must fail with its resolution-limit error)", c.path, err)
 		}
 		return
 	}

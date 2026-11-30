@@ -36,29 +36,13 @@ const (
 	drExpectedDir = "testdata/expected/deferred-resolution"
 )
 
-// dr17 is the E11 package-include scenario; the YAML runner can't register
-// packages, so we skip it here.  dr17 has dedicated coverage in
-// TestDr17_E11PackageIncludeDeferred (Task 12).
-//
-// dr19 (idempotency double-resolve) has a programmatic counterpart in
-// TestResolve_OnAlreadyResolvedIsIdempotent — the YAML covers the single
-// resolve.
-//
-// dr12 (origin preservation) checks Lightbend-format error position strings
-// that don't translate to go.hocon's format; go.hocon's per-impl test
-// covers the same intent (dr06 / dr08 / dr18 error tests).
-var drYAMLSkip = map[string]string{
-	"dr17": "E11 package-include — covered by TestDr17_E11PackageIncludeDeferred (programmatic)",
-	"dr12": "origin format differs from Lightbend — go.hocon position info covered by dr06 / dr08 / dr18 error tests",
-}
-
 // errorContainsSkip lists scenarios where go.hocon's error message format
 // is intentionally different from Lightbend's, so the YAML errorContains
 // substring doesn't apply.  Scenarios listed here still run; only the
 // errorContains substring check is downgraded to t.Logf.
 //
-// dr12 is already in drYAMLSkip; this map is for scenarios that otherwise
-// pass but whose Lightbend-format errorContains hint doesn't match go.hocon's.
+// This map is for scenarios that otherwise pass but whose Lightbend-format
+// errorContains hint doesn't match go.hocon's.
 var errorContainsSkip = map[string]string{
 	// (currently empty — dr08 verified to match; expand if cross-impl
 	//  divergence surfaces in new fixtures)
@@ -76,6 +60,9 @@ var errorContainsSkip = map[string]string{
 // is "not yet published": reported as a skip, neither a pass nor a fail. It
 // becomes an ordinary typed gap once `make testdata` fetches the fixture.
 var drKnownGaps = map[string]knownGap{
+	// a = ${a} with no prior value is a cycle (resolution-model §6.2,
+	// E23-am3); go.hocon reports it as an undefined substitution.
+	"dr06": {selfRefCycleGap, []failureKind{failErrorCategory}},
 	"dr31": {xx139KnownGap, []failureKind{failJSON}},
 	"dr32": {xx139KnownGap, []failureKind{failJSON}},
 	// Kept merge stacks (resolution-model §3.4 / J7, §8.2): a lookup through
@@ -131,6 +118,18 @@ var drKnownGaps = map[string]knownGap{
 	"dr71": {goWindowPortGap, []failureKind{failDoubleGetter, failDoubleDecode}},
 	"dr72": {xx171Gap, []failureKind{failIntGetter, failIntDecode}},
 }
+
+// drGapPins are the exact errors some known gaps hold with: the gap holds
+// only while its failure reports this error, so one that starts failing with
+// another error fails the run instead of passing as the same gap. Every pin
+// belongs to a drKnownGaps entry (TestDeferredResolutionGapEntries).
+var drGapPins = map[string]string{
+	"dr06": `error category = "ResolveError" (*hocon.ResolveError resolve error at path "a": unresolved self-referential substitution)`,
+}
+
+const selfRefCycleGap = "resolution-model §6.2 (E23-am3, o3co/xx.hocon#67 window): a self-reference with " +
+	"no prior value (a = ${a}) is a cycle, CycleError; go.hocon reports an unresolved substitution " +
+	"(ResolveError) — pending go window port"
 
 const goWindowPortGap = "go.hocon#243: pending go window port"
 
@@ -203,16 +202,8 @@ func runDRFixtures(t *testing.T, dir string, gaps map[string]knownGap) {
 		t.Fatalf("ReadDir %s: %v (did you run 'make testdata'?)", dir, err)
 	}
 	for _, c := range run {
-		if reason, skip := drYAMLSkip[c.id]; skip {
-			// A skipped scenario still has only keys the runner knows.
-			t.Run(c.id, func(t *testing.T) {
-				if _, err := readScenario(c.path); err != nil {
-					t.Fatal(err)
-				}
-				t.Skip(reason)
-			})
-			continue
-		}
+		// Every scenario runs, lightbendSkip ones too (fixture-conventions,
+		// "Per-impl test runner contract").
 		if c.gap != nil {
 			t.Run(c.id, func(t *testing.T) { runKnownGap(t, c.id, c.path, *c.gap) })
 			continue
@@ -239,11 +230,30 @@ func scenarioID(filename string) string {
 // exactly the gap's kinds.
 func runKnownGap(t *testing.T, id, yamlPath string, gap knownGap) {
 	t.Helper()
-	failure, skip := gapVerdict(id, gap, recordScenario(t, id, yamlPath, gap.kinds))
+	rec := recordScenario(t, id, yamlPath, gap.kinds)
+	failure, skip := gapVerdict(id, gap, rec)
+	if failure == "" {
+		failure = pinVerdict(id, drGapPins[id], rec)
+	}
 	if failure != "" {
 		t.Fatal(failure)
 	}
 	t.Skip(skip)
+}
+
+// pinVerdict is the failure of a known gap that holds by its kinds but not
+// with its pinned error (pin; "" for no pin), or "".
+func pinVerdict(id, pin string, rec *gapRecorder) string {
+	if pin == "" {
+		return ""
+	}
+	for _, m := range rec.mismatches {
+		if strings.Contains(m, pin) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("%s: the known gap holds by its kind, but not with its pinned error %q:\n%s",
+		id, pin, strings.Join(rec.mismatches, "\n"))
 }
 
 // recordScenario runs a scenario against a gapRecorder expecting kinds. A
@@ -260,6 +270,13 @@ func runScenario(t scenarioT, id, yamlPath string) {
 	sc, err := readScenario(yamlPath)
 	if err != nil {
 		t.Fatalf("%v", err)
+	}
+	// The checks no known gap may accept, before any step runs (fixture-
+	// conventions, "Order: checks no known gap may accept, before step
+	// errors"): a step-error gap would otherwise end the scenario first.
+	tree, ok := drFixtureFaults(t, id, sc, drExpectedDir, yamlPath)
+	if !ok {
+		return
 	}
 
 	// Build sources -> Config artefacts.
@@ -287,7 +304,7 @@ func runScenario(t scenarioT, id, yamlPath string) {
 
 	switch sc.Expect.Outcome {
 	case "success":
-		validateSuccess(t, id, sc, artefacts, finalName, stepErrors, yamlPath)
+		validateSuccess(t, id, sc, artefacts, finalName, stepErrors, tree)
 	case "error":
 		validateError(t, id, sc, stepErrors)
 	default:
@@ -475,9 +492,11 @@ func successOnlyKeys(e yamlscenario.Expect) []string {
 // rejectInapplicableExpect fails a scenario whose expect cannot be checked:
 // a key of the other outcome, which the runner would skip, so it would pass
 // unchecked (go.hocon#245), or json with isResolved: false, which can never
-// pass. Each failure has kind "other", which no known gap can list.
-func rejectInapplicableExpect(t scenarioT, id string, sc yamlscenario.Scenario) {
+// pass. Each failure has kind "other", which no known gap can list. It
+// reports whether the scenario is free of both.
+func rejectInapplicableExpect(t scenarioT, id string, sc yamlscenario.Scenario) bool {
 	t.Helper()
+	ok := true
 	keys, other := errorOnlyKeys(sc.Expect), "error"
 	if sc.Expect.Outcome == "error" {
 		keys, other = successOnlyKeys(sc.Expect), "success"
@@ -485,21 +504,97 @@ func rejectInapplicableExpect(t scenarioT, id string, sc yamlscenario.Scenario) 
 	if len(keys) > 0 {
 		reportFailure(t, failOther, "scenario %s: expect %v apply only to outcome: %s, and this scenario expects %s — they would be skipped",
 			id, keys, other, sc.Expect.Outcome)
+		ok = false
 	}
 	// json is the resolved tree, so it cannot go with isResolved: false: such
 	// a scenario can never pass, and a gap listing JSON would keep it forever.
 	if sc.Expect.JSON != "" && sc.Expect.IsResolved != nil && !*sc.Expect.IsResolved {
 		reportFailure(t, failOther, "scenario %s: expect json with isResolved: false — json is the resolved tree", id)
+		ok = false
 	}
+	return ok
+}
+
+// drFixtureFaults makes the checks no known gap may accept, all decidable
+// from the fixture alone, and returns the tree a success scenario expects
+// (drExpectedTree). Lightbend's files for the scenario are in expectedDir. ok is false when the fixture is at fault; each fault is
+// reported without a kind, so no gap absorbs it:
+//
+//   - an expect key of the other outcome, or a YAML json with isResolved:
+//     false (rejectInapplicableExpect);
+//   - an error scenario with no errorCategory (the README: REQUIRED), or one
+//     that names no category;
+//   - a Lightbend -expected.json and a YAML json that differ, or either not
+//     valid JSON;
+//   - a resolved success scenario Lightbend runs that has neither: its
+//     -expected.txt decides whether it is resolved, and one that says
+//     isResolved: true, or is missing, leaves its tree unchecked. Only the
+//     result shows this for a lightbendSkip scenario (checkTree).
+//
+// Unknown keys are refused earlier, when the scenario is decoded.
+func drFixtureFaults(t scenarioT, id string, sc yamlscenario.Scenario, expectedDir, yamlPath string) (tree []byte, ok bool) {
+	t.Helper()
+	ok = rejectInapplicableExpect(t, id, sc)
+	if sc.Expect.Outcome == "error" && !scenarioCategories[sc.Expect.ErrorCategory] {
+		t.Errorf("scenario %s: errorCategory %q is not one of the fixture categories (an error scenario requires one)", id, sc.Expect.ErrorCategory)
+		ok = false
+	}
+	if sc.Expect.Outcome != "success" {
+		return nil, ok
+	}
+	lightbend, err := readLightbendJSON(expectedDir, yamlPath)
+	if err != nil {
+		t.Errorf("scenario %s: %v", id, err)
+		return nil, false
+	}
+	if sc.Expect.IsResolved != nil && !*sc.Expect.IsResolved {
+		// No tree is compared (checkTree), and Lightbend's render of an
+		// unresolved config is not JSON (fixture-conventions, "Generator
+		// behaviour"); a YAML json here is refused above.
+		return nil, ok
+	}
+	tree, broken := drExpectedTree(t, id, sc, lightbend)
+	if broken {
+		return nil, false
+	}
+	if tree == nil && !sc.LightbendSkip {
+		resolved, err := lightbendIsResolved(expectedDir, yamlPath)
+		switch {
+		case err != nil:
+			t.Errorf("scenario %s: a success scenario with no Lightbend -expected.json and no YAML json, and its -expected.txt cannot tell whether it is resolved: %v", id, err)
+			ok = false
+		case resolved:
+			t.Errorf("scenario %s: a resolved success scenario (its -expected.txt says isResolved: true) with no Lightbend -expected.json and no YAML json: nothing checks its tree", id)
+			ok = false
+		}
+	}
+	return tree, ok
+}
+
+// lightbendIsResolved reads the isResolved line of the scenario's Lightbend
+// <stem>-expected.txt in dir. A missing file, or one without the line, is an
+// error.
+func lightbendIsResolved(dir, yamlPath string) (bool, error) {
+	path := filepath.Join(dir, strings.TrimSuffix(filepath.Base(yamlPath), ".yaml")+"-expected.txt")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		switch strings.TrimSpace(line) {
+		case "isResolved: true":
+			return true, nil
+		case "isResolved: false":
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("%s has no isResolved: true or isResolved: false line", path)
 }
 
 // validateSuccess checks a success scenario's result: its getters, then its
-// tree against the expected one (checkTree), whose Lightbend -expected.json
-// sits next to yamlPath's stem in drExpectedDir.
-func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts map[string]*hocon.Config, finalName string, stepErrors []error, yamlPath string) {
+// tree against tree, the one it expects (drFixtureFaults, checkTree).
+func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts map[string]*hocon.Config, finalName string, stepErrors []error, tree []byte) {
 	t.Helper()
-	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
-	rejectInapplicableExpect(t, id, sc)
 	for i, e := range stepErrors {
 		if e != nil {
 			if isRunnerError(e) {
@@ -520,17 +615,11 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 	for _, g := range sc.Expect.Getter {
 		runGetter(t, id, cfg, g)
 	}
-	lightbend, err := readLightbendJSON(drExpectedDir, yamlPath)
-	if err != nil {
-		t.Fatalf("scenario %s: %v", id, err)
-	}
-	checkTree(t, id, sc, cfg, lightbend)
+	checkTree(t, id, sc, cfg, tree)
 }
 
 func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors []error) {
 	t.Helper()
-	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
-	rejectInapplicableExpect(t, id, sc)
 	idx := -1
 	var firstErr error
 	for i, e := range stepErrors {
@@ -549,8 +638,10 @@ func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors 
 	if sc.Expect.ErrorAt != nil && idx != *sc.Expect.ErrorAt {
 		t.Errorf("scenario %s: errorAt = %d, want %d (err=%v)", id, idx, *sc.Expect.ErrorAt, firstErr)
 	}
-	if !categoryMatches(sc.Expect.ErrorCategory, firstErr) {
-		reportFailure(t, failErrorCategory, "scenario %s: error category = %T %v, want %s", id, firstErr, firstErr, sc.Expect.ErrorCategory)
+	// The category is compared exactly, through the one mapping
+	// (fixture_category_test.go): no keyword matching.
+	if got := categoryOf(firstErr).scenarioName(); got != sc.Expect.ErrorCategory {
+		reportFailure(t, failErrorCategory, "scenario %s: error category = %q (%T %v), want %s", id, got, firstErr, firstErr, sc.Expect.ErrorCategory)
 	}
 	if sc.Expect.ErrorContains != "" && !strings.Contains(firstErr.Error(), sc.Expect.ErrorContains) {
 		if _, skip := errorContainsSkip[id]; skip {
@@ -562,51 +653,23 @@ func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors 
 	}
 }
 
-func categoryMatches(category string, err error) bool {
-	switch category {
-	case "ParseError":
-		var pe *hocon.ParseError
-		return errors.As(err, &pe)
-	case "ResolveError":
-		var re *hocon.ResolveError
-		return errors.As(err, &re)
-	case "NotResolved":
-		return errors.Is(err, hocon.ErrNotResolved)
-	case "TypeError":
-		// go.hocon surfaces type errors as parse, resolve, or config errors
-		// (ConfigError since S3.5 — the array-at-file-root class).
-		var pe *hocon.ParseError
-		var re *hocon.ResolveError
-		var ce *hocon.ConfigError
-		return errors.As(err, &pe) || errors.As(err, &re) || errors.As(err, &ce)
-	case "CycleError":
-		// go.hocon surfaces cycles as ResolveError with "circular" / "cycle" / "self-referential" message.
-		var re *hocon.ResolveError
-		if !errors.As(err, &re) {
-			return false
-		}
-		msg := strings.ToLower(re.Message)
-		return strings.Contains(msg, "circular") || strings.Contains(msg, "cycle") ||
-			strings.Contains(msg, "self-referential")
-	}
-	return false
-}
-
-// checkTree compares a success scenario's resolved tree with the tree it
-// expects (drExpectedTree), unless the scenario wants the config unresolved:
-// then there is none to compare (YAML json with isResolved: false is rejected
-// by rejectInapplicableExpect). It mirrors ts.hocon's successFailures (#272).
-func checkTree(t scenarioT, id string, sc yamlscenario.Scenario, cfg *hocon.Config, lightbend []byte) {
+// checkTree compares a success scenario's resolved tree with tree, the one it
+// expects (drExpectedTree, nil when it has none), unless the scenario wants
+// the config unresolved: then there is none to compare (a YAML json with
+// isResolved: false is a fixture fault, drFixtureFaults). It mirrors
+// ts.hocon's successFailures (#272).
+func checkTree(t scenarioT, id string, sc yamlscenario.Scenario, cfg *hocon.Config, tree []byte) {
 	t.Helper()
 	if sc.Expect.IsResolved != nil && !*sc.Expect.IsResolved {
 		return
 	}
-	tree, broken := drExpectedTree(t, id, sc, lightbend)
 	switch {
-	case broken:
 	case tree == nil && cfg.IsResolved():
-		// Nothing checks the resolved tree: a fixture fault, which no gap
-		// absorbs.
+		// Nothing checks the resolved tree, which no gap absorbs. For a
+		// lightbendSkip scenario only the result shows it; a scenario
+		// Lightbend runs was checked before its steps from its
+		// -expected.txt (drFixtureFaults), and reaches here when that says
+		// isResolved: false and go.hocon resolves it anyway.
 		t.Errorf("scenario %s: a resolved success scenario with no Lightbend -expected.json and no YAML json: nothing checks its tree", id)
 	case tree == nil:
 	case !cfg.IsResolved():
@@ -923,7 +986,7 @@ func wrongType(err error) bool {
 	}
 	var ce *hocon.ConfigError
 	if errors.As(err, &ce) {
-		return strings.HasPrefix(ce.Message, "expected ")
+		return categoryOf(err) == catType // the shared mapping
 	}
 	return strings.Contains(err.Error(), "hocon: expected ")
 }

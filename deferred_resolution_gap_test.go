@@ -128,6 +128,25 @@ func TestDeferredResolutionGapEntries(t *testing.T) {
 			t.Errorf("%s: %v", id, err)
 		}
 	}
+	for id := range drGapPins {
+		if _, ok := drKnownGaps[id]; !ok {
+			t.Errorf("drGapPins pins %s, which is not a known gap: remove the pin", id)
+		}
+	}
+}
+
+// A pinned gap holds only while its failure reports the pinned error.
+func TestDeferredResolutionGapPin(t *testing.T) {
+	rec := &gapRecorder{mismatches: []string{`error category: scenario zz01: error category = "ResolveError" (*hocon.ResolveError resolve error: x), want CycleError`}}
+	if got := pinVerdict("zz01", "resolve error: x", rec); got != "" {
+		t.Errorf("the pinned error is there: got %q", got)
+	}
+	if got := pinVerdict("zz01", "resolve error: y", rec); !strings.Contains(got, "not with its pinned error") {
+		t.Errorf("another error: got %q", got)
+	}
+	if got := pinVerdict("zz01", "", rec); got != "" {
+		t.Errorf("no pin: got %q", got)
+	}
 }
 
 // A key the runner does not know, next to keys it knows, fails the run
@@ -219,7 +238,11 @@ func TestDeferredResolutionDecodeShapes(t *testing.T) {
 // scenario (go.hocon#245) with kind "other": no known gap absorbs it, even one
 // that lists every kind the scenario otherwise fails with.
 func TestDeferredResolutionRejectsOtherOutcomeKeys(t *testing.T) {
+	// lightbendSkip: true, as for every synthetic scenario here: Lightbend has
+	// no files for it, so a success scenario with no tree is decided by its
+	// result, not by an -expected.txt.
 	const errorScenario = `description: a required substitution with no value
+lightbendSkip: true
 sources:
   receiver:
     parseString: "a = ${missing}"
@@ -291,6 +314,7 @@ expect:
 // it.
 func TestDeferredResolutionJSONOnUnresolved(t *testing.T) {
 	const scenario = `description: the config stays unresolved
+lightbendSkip: true
 sources:
   receiver:
     parseString: "a = 1\nb = ${missing}"
@@ -383,14 +407,23 @@ func TestDeferredResolutionTreeComparison(t *testing.T) {
 		{"both, a string and a number", resolved, `{"a": "1"}`, nil, `{"a": 1}`, "the YAML json differ (an xx.hocon fixture problem)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sc := yamlscenario.Scenario{Expect: yamlscenario.Expect{Outcome: "success", JSON: tc.json, IsResolved: tc.isResolved}}
+			// A missing tree is also decided before the steps, for a scenario
+			// Lightbend runs, from its -expected.txt
+			// (TestDeferredResolutionTreeFromExpectedTxt).
+			sc := yamlscenario.Scenario{LightbendSkip: true, Expect: yamlscenario.Expect{Outcome: "success", JSON: tc.json, IsResolved: tc.isResolved}}
 			var lightbend []byte
 			if tc.lightbend != "" {
 				lightbend = []byte(tc.lightbend)
 			}
 			// Under a gap listing JSON: a JSON failure is absorbed, a fault is not.
 			gap := knownGap{"stand-in", []failureKind{failJSON}}
-			rec := recordRun(t, gap.kinds, func(st scenarioT) { checkTree(st, "zz09", sc, tc.cfg, lightbend) })
+			rec := recordRun(t, gap.kinds, func(st scenarioT) {
+				// The expected tree is worked out before the steps; a fault
+				// there ends the scenario (drFixtureFaults).
+				if tree, broken := drExpectedTree(st, "zz09", sc, lightbend); !broken {
+					checkTree(st, "zz09", sc, tc.cfg, tree)
+				}
+			})
 			switch tc.want {
 			case "":
 				if len(rec.failures) > 0 || len(rec.mismatches) > 0 {
@@ -410,6 +443,22 @@ func TestDeferredResolutionTreeComparison(t *testing.T) {
 	}
 }
 
+// A scenario Lightbend runs, with no tree, whose -expected.txt said
+// isResolved: false (so it passed drFixtureFaults): a resolved result still
+// fails, unabsorbed, since nothing checks its tree.
+func TestDeferredResolutionResolvedWithoutTreeLightbendRuns(t *testing.T) {
+	resolved, err := hocon.ParseString("a = 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := yamlscenario.Scenario{Expect: yamlscenario.Expect{Outcome: "success"}}
+	gap := knownGap{"stand-in", []failureKind{failJSON, failIsResolved}}
+	rec := recordRun(t, gap.kinds, func(st scenarioT) { checkTree(st, "zz09", sc, resolved, nil) })
+	if failure, _ := gapVerdict("zz09", gap, rec); !strings.Contains(failure, "nothing checks its tree") || !strings.Contains(failure, "failed for another reason") {
+		t.Fatalf("failure = %q, want the missing tree reported unabsorbed", failure)
+	}
+}
+
 // The Lightbend file is found by the whole scenario stem.
 func TestDeferredResolutionLightbendFileByStem(t *testing.T) {
 	dir := t.TempDir()
@@ -421,5 +470,67 @@ func TestDeferredResolutionLightbendFileByStem(t *testing.T) {
 	}
 	if got, err := readLightbendJSON(dir, "x/dr98-a-b.yaml"); err != nil || string(got) != "{}" {
 		t.Fatalf("dr98-a-b: got %q, %v; want {}", got, err)
+	}
+}
+
+// A success scenario Lightbend runs, with no Lightbend -expected.json and no
+// YAML json, is decided before its steps by its -expected.txt: resolved (or
+// no file, or no isResolved line) leaves its tree unchecked, a fixture fault no
+// gap absorbs; unresolved, there is no tree to check. The same scenario
+// stating isResolved: false, or marked lightbendSkip, is not decided here.
+func TestDeferredResolutionTreeFromExpectedTxt(t *testing.T) {
+	isFalse := false
+	for _, tc := range []struct {
+		name       string
+		txt        string // the -expected.txt, "" for none
+		isResolved *bool
+		skip       bool
+		want       string // "" for no fault
+	}{
+		{"txt says resolved", "isResolved: true\ngetter:\n", nil, false, "its -expected.txt says isResolved: true"},
+		{"txt says unresolved", "isResolved: false\n", nil, false, ""},
+		{"no txt", "", nil, false, "cannot tell whether it is resolved"},
+		{"txt without the line", "getter:\n", nil, false, "cannot tell whether it is resolved"},
+		{"scenario states isResolved: false", "", &isFalse, false, ""},
+		{"lightbendSkip", "", nil, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.txt != "" {
+				writeScenario(t, dir, "dr98-x-expected.txt", tc.txt)
+			}
+			sc := yamlscenario.Scenario{LightbendSkip: tc.skip, Expect: yamlscenario.Expect{Outcome: "success", IsResolved: tc.isResolved}}
+			var ok bool
+			rec := recordRun(t, []failureKind{failStepError}, func(st scenarioT) {
+				_, ok = drFixtureFaults(st, "dr98", sc, dir, filepath.Join("x", "dr98-x.yaml"))
+			})
+			if ok != (tc.want == "") {
+				t.Fatalf("ok = %v, want %v", ok, tc.want == "")
+			}
+			if (tc.want == "") != (len(rec.failures) == 0) || tc.want != "" && !strings.Contains(rec.failures[0], tc.want) {
+				t.Fatalf("failures = %v, want a fault containing %q, unabsorbed", rec.failures, tc.want)
+			}
+		})
+	}
+}
+
+// An error scenario must name one of the fixture categories (the README:
+// errorCategory is REQUIRED): a missing or unknown one is a fixture fault,
+// found before the steps, which no gap absorbs.
+func TestDeferredResolutionErrorCategoryRequired(t *testing.T) {
+	for _, tc := range []struct{ name, category, want string }{
+		{"known", "ResolveError", ""},
+		{"missing", "", `errorCategory "" is not one of the fixture categories`},
+		{"unknown", "WrongType", `errorCategory "WrongType" is not one of the fixture categories`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := yamlscenario.Scenario{Expect: yamlscenario.Expect{Outcome: "error", ErrorCategory: tc.category}}
+			rec := recordRun(t, []failureKind{failErrorCategory}, func(st scenarioT) {
+				drFixtureFaults(st, "dr98", sc, t.TempDir(), "dr98-x.yaml")
+			})
+			if (tc.want == "") != (len(rec.failures) == 0) || tc.want != "" && !strings.Contains(rec.failures[0], tc.want) {
+				t.Fatalf("failures = %v, want %q", rec.failures, tc.want)
+			}
+		})
 	}
 }
