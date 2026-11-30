@@ -117,6 +117,11 @@ func TestFixtureGroupPlanErrors(t *testing.T) {
 	})
 }
 
+// errorText is an .error sidecar naming category.
+func errorText(category string) string {
+	return "Exception class: X\nCategory: " + category + "\nMessage: m\n"
+}
+
 // The sidecar check types each failure the way a known gap lists it, and a
 // gap holds only while the fixture fails with exactly its kind.
 func TestFixtureGroupSidecarVerdicts(t *testing.T) {
@@ -124,10 +129,14 @@ func TestFixtureGroupSidecarVerdicts(t *testing.T) {
 		map[string]string{
 			"zz01-ok.conf": "a = 1", "zz02-mismatch.conf": "a = 2", "zz03-loads.conf": "a = 1",
 			"zz04-fails.conf": "a = ${missing}", "zz05-two.conf": "a = 1",
+			"zz06-category.conf": "a = ${missing}", "zz07-no-category.conf": "a = ${missing}",
+			"zz08-right.conf": "a = ${missing}", "zz09-legacy.conf": "a = ${missing}",
 		},
 		map[string]string{
-			"zz01-ok-expected.json": `{"a":1}`, "zz02-mismatch-expected.json": `{"a":1}`, "zz03-loads.error": "",
+			"zz01-ok-expected.json": `{"a":1}`, "zz02-mismatch-expected.json": `{"a":1}`, "zz03-loads.error": errorText("ResolveError"),
 			"zz04-fails-expected.json": `{"a":1}`, "zz05-two-expected.json": `{"a":1}`, "zz05-two.error": "",
+			"zz06-category.error": errorText("CycleError"), "zz07-no-category.error": "Exception class: X\nMessage: m\n",
+			"zz08-right.error": errorText("ResolveError"), "zz09-legacy-expected-error.json": `{"category":"CycleError"}`,
 		})
 	plan, err := planFixtureGroup(fixtureGroup{name: g.name, dir: g.dir, expectedDir: g.expectedDir})
 	if err != nil {
@@ -149,7 +158,14 @@ func TestFixtureGroupSidecarVerdicts(t *testing.T) {
 	if rec := run("zz01", nil); len(rec.failures) > 0 {
 		t.Errorf("zz01 passes, got %v", rec.failures)
 	}
-	for id, want := range map[string]failureKind{"zz02": failJSON, "zz03": failErrorExpected, "zz04": failStepError} {
+	for _, id := range []string{"zz01", "zz08"} {
+		if rec := run(id, nil); len(rec.failures) > 0 {
+			t.Errorf("%s passes, got %v", id, rec.failures)
+		}
+	}
+	for id, want := range map[string]failureKind{
+		"zz02": failJSON, "zz03": failErrorExpected, "zz04": failStepError, "zz06": failErrorCategory, "zz09": failErrorCategory,
+	} {
 		gap := knownGap{"stand-in", []failureKind{want}}
 		if failure, skip := gapVerdict(id, gap, run(id, gap.kinds)); failure != "" || skip == "" {
 			t.Errorf("%s: a gap of kind %q should hold, got failure %q", id, want, failure)
@@ -170,6 +186,12 @@ func TestFixtureGroupSidecarVerdicts(t *testing.T) {
 		if failure, _ := gapVerdict(tc.id, tc.gap, run(tc.id, tc.gap.kinds)); !strings.Contains(failure, tc.want) {
 			t.Errorf("%s under %v: failure = %q, want it to contain %q", tc.id, tc.gap.kinds, failure, tc.want)
 		}
+	}
+	// An error sidecar without a category is a fault of the fixture: no gap
+	// holds it, whatever its kinds.
+	gap := knownGap{"stand-in", []failureKind{failErrorCategory, failErrorExpected}}
+	if failure, _ := gapVerdict("zz07", gap, run("zz07", gap.kinds)); !strings.Contains(failure, "names no error category") {
+		t.Errorf("zz07 (no category) under a gap: failure = %q, want the fixture fault", failure)
 	}
 	if _, _, err := findSidecar(cases["zz05"]); err == nil || !strings.Contains(err.Error(), "2 sidecars") {
 		t.Errorf("zz05 has two sidecars: err = %v", err)
@@ -272,7 +294,7 @@ func TestFixtureGroupPendingStepBRuns(t *testing.T) {
 // lists, a reference-model .error needs one, and an o3co-limit .error case
 // must fail with a resolution-limit error (failNotLimit otherwise).
 func TestFixtureGroupExpectation(t *testing.T) {
-	model := modelErrorClass + " (generate/reference-model, not Lightbend)\nMessage: x\n"
+	model := modelErrorClass + " (generate/reference-model, not Lightbend)\nCategory: ResolutionLimit\nMessage: x\n"
 	for _, tc := range []struct {
 		name        string
 		expectation string // "" for no sidecar
@@ -328,10 +350,11 @@ func TestFixtureGroupExpectation(t *testing.T) {
 		if rec := recordRun(t, nil, func(st scenarioT) { checkSidecar(st, lg, c, errorSidecar, c.sidecar(".error"), "o3co-limit") }); len(rec.failures) != 0 {
 			t.Errorf("%s with a limit error: failures = %v", c.id, rec.failures)
 		}
-		// Without the o3co-limit kind, any error passes.
+		// Without the o3co-limit kind, the sidecar's category decides:
+		// zz01's undefined substitution is not its ResolutionLimit.
 		rec = recordRun(t, nil, func(st scenarioT) { checkSidecar(st, g, c, errorSidecar, c.sidecar(".error"), "o3co-J1") })
-		if c.id == "zz01" && len(rec.failures) != 0 {
-			t.Errorf("%s under another kind: failures = %v", c.id, rec.failures)
+		if c.id == "zz01" && (len(rec.failures) != 1 || !strings.HasPrefix(rec.failures[0], failErrorCategory.String()+": ")) {
+			t.Errorf("%s under another kind: failures = %v, want one error category failure", c.id, rec.failures)
 		}
 	}
 }

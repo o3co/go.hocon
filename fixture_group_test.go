@@ -42,6 +42,7 @@ import (
 	"testing"
 
 	hocon "github.com/o3co/go.hocon"
+	"github.com/o3co/go.hocon/internal/errcategory"
 	"github.com/o3co/go.hocon/internal/testfixtures"
 )
 
@@ -365,21 +366,37 @@ func findSidecar(c fixtureCase) (sidecarKind, string, error) {
 // kind a known gap types it by: failErrorExpected (an error sidecar, and the
 // fixture loads), failNotLimit (an o3co-limit case, by its expectation, fails
 // with another error than a resolution limit: resolution-model's runner
-// contract), failStepError (a JSON sidecar, and the fixture fails to load)
-// or failJSON (it loads, to another value).
+// contract), failErrorCategory (it fails with another category than the
+// sidecar's), failStepError (a JSON sidecar, and the fixture fails to load)
+// or failJSON (it loads, to another value). An error sidecar without a
+// category is a fault of the fixture: it fails before the fixture loads, and
+// no gap accepts it.
 func checkSidecar(st scenarioT, g fixtureGroup, c fixtureCase, kind sidecarKind, sidecar, expectation string) {
 	st.Helper()
 	load := g.load
 	if load == nil {
 		load = func(c fixtureCase) (*hocon.Config, error) { return hocon.ParseFile(c.path) }
 	}
+	var wantCat fixtureCategory
+	if kind == errorSidecar {
+		var ferr error
+		if wantCat, ferr = sidecarCategory(sidecar); ferr != nil {
+			st.Fatalf("%v", ferr)
+			return
+		}
+	}
 	cfg, err := load(c)
 	if kind == errorSidecar {
-		switch {
+		switch got := categoryOf(err); {
 		case err == nil:
 			reportFailure(st, failErrorExpected, "%s loads, and %s expects an error", c.path, sidecar)
-		case expectation == "o3co-limit" && categoryOf(err) != catResolutionLimit:
+		case expectation == "o3co-limit" && got != catResolutionLimit:
 			reportFailure(st, failNotLimit, "%s: %v (an o3co-limit case must fail with its resolution-limit error)", c.path, err)
+		case got == catNone:
+			// an error of no category (an internal error, a crash) is never a gap
+			reportFailure(st, failOther, "%s: want %s, got an error of no category (%T %v)", c.path, wantCat.scenarioName(), err, err)
+		case got != wantCat:
+			reportFailure(st, failErrorCategory, "%s: want %s, got %q (%T %v)", c.path, wantCat.scenarioName(), got.scenarioName(), err, err)
 		}
 		return
 	}
@@ -403,6 +420,33 @@ func checkSidecar(st scenarioT, g fixtureGroup, c fixtureCase, kind sidecarKind,
 		wantJSON, _ := json.MarshalIndent(want, "", "  ")
 		reportFailure(st, failJSON, "%s: mismatch\ngot:\n%s\nwant:\n%s", c.path, gotJSON, wantJSON)
 	}
+}
+
+// sidecarCategory is the category an error sidecar names: the Category line of
+// an .error (its second line), or the category of a -expected-error.json. A
+// missing or unknown category is a fault of the fixture.
+func sidecarCategory(sidecar string) (fixtureCategory, error) {
+	data, err := os.ReadFile(sidecar)
+	if err != nil {
+		return catNone, err
+	}
+	var name string
+	if strings.HasSuffix(sidecar, "-expected-error.json") {
+		var rec struct {
+			Category string `json:"category"`
+		}
+		if err := json.Unmarshal(data, &rec); err != nil {
+			return catNone, fmt.Errorf("%s: %v", sidecar, err)
+		}
+		name = rec.Category
+	} else if lines := strings.Split(string(data), "\n"); len(lines) > 1 {
+		name, _ = strings.CutPrefix(lines[1], "Category: ")
+	}
+	c, ok := errcategory.ByName(name)
+	if !ok {
+		return catNone, fmt.Errorf("%s names no error category (%q): a fault of the fixture", sidecar, name)
+	}
+	return fixtureCategory(c), nil
 }
 
 func fileExists(path string) bool {

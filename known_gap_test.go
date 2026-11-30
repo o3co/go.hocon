@@ -52,7 +52,7 @@ const (
 )
 
 // sidecarGapKinds are the outcomes a sidecar check can fail with.
-var sidecarGapKinds = []failureKind{failErrorExpected, failStepError, failJSON, failNotLimit}
+var sidecarGapKinds = []failureKind{failErrorExpected, failStepError, failJSON, failNotLimit, failErrorCategory}
 
 func (k failureKind) String() string {
 	return [...]string{"other", "JSON", "error expected", "isResolved", "getter", "step error", "error category",
