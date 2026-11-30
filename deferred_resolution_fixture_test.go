@@ -664,10 +664,12 @@ func checkTree(t scenarioT, id string, sc yamlscenario.Scenario, cfg *hocon.Conf
 		return
 	}
 	switch {
-	case tree == nil && sc.LightbendSkip && cfg.IsResolved():
-		// Nothing checks the resolved tree: a fixture fault, which no gap
-		// absorbs. A scenario Lightbend runs was decided before its steps,
-		// from its -expected.txt (drFixtureFaults).
+	case tree == nil && cfg.IsResolved():
+		// Nothing checks the resolved tree, which no gap absorbs. For a
+		// lightbendSkip scenario only the result shows it; a scenario
+		// Lightbend runs was checked before its steps from its
+		// -expected.txt (drFixtureFaults), and reaches here when that says
+		// isResolved: false and go.hocon resolves it anyway.
 		t.Errorf("scenario %s: a resolved success scenario with no Lightbend -expected.json and no YAML json: nothing checks its tree", id)
 	case tree == nil:
 	case !cfg.IsResolved():

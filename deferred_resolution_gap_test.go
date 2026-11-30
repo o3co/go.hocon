@@ -407,9 +407,9 @@ func TestDeferredResolutionTreeComparison(t *testing.T) {
 		{"both, a string and a number", resolved, `{"a": "1"}`, nil, `{"a": 1}`, "the YAML json differ (an xx.hocon fixture problem)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// lightbendSkip, so that a missing tree is decided by the result
-			// here; for a scenario Lightbend runs, its -expected.txt decides
-			// it before the steps (TestDeferredResolutionTreeFromExpectedTxt).
+			// A missing tree is also decided before the steps, for a scenario
+			// Lightbend runs, from its -expected.txt
+			// (TestDeferredResolutionTreeFromExpectedTxt).
 			sc := yamlscenario.Scenario{LightbendSkip: true, Expect: yamlscenario.Expect{Outcome: "success", JSON: tc.json, IsResolved: tc.isResolved}}
 			var lightbend []byte
 			if tc.lightbend != "" {
@@ -440,6 +440,22 @@ func TestDeferredResolutionTreeComparison(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A scenario Lightbend runs, with no tree, whose -expected.txt said
+// isResolved: false (so it passed drFixtureFaults): a resolved result still
+// fails, unabsorbed, since nothing checks its tree.
+func TestDeferredResolutionResolvedWithoutTreeLightbendRuns(t *testing.T) {
+	resolved, err := hocon.ParseString("a = 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := yamlscenario.Scenario{Expect: yamlscenario.Expect{Outcome: "success"}}
+	gap := knownGap{"stand-in", []failureKind{failJSON, failIsResolved}}
+	rec := recordRun(t, gap.kinds, func(st scenarioT) { checkTree(st, "zz09", sc, resolved, nil) })
+	if failure, _ := gapVerdict("zz09", gap, rec); !strings.Contains(failure, "nothing checks its tree") || !strings.Contains(failure, "failed for another reason") {
+		t.Fatalf("failure = %q, want the missing tree reported unabsorbed", failure)
 	}
 }
 
