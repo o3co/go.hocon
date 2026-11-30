@@ -18,6 +18,7 @@ package hocon_test
 // file; it cannot sit on disk unrun.
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,6 +26,7 @@ import (
 	"testing"
 
 	hocon "github.com/o3co/go.hocon"
+	"github.com/o3co/go.hocon/internal/testfixtures"
 )
 
 // dedicatedRunner is the test file that runs a group, and the text that
@@ -167,6 +169,9 @@ func TestFixtureInventory(t *testing.T) {
 		if stray := strayCorpusGaps(plan.unpublished, corpusGapsAwaitingXX[g]); len(stray) > 0 {
 			t.Errorf("corpusGaps[%s] lists %v, which name no case on disk: remove them", g, stray)
 		}
+		if published := publishedAwaitingGaps(plan, corpusGapsAwaitingXX[g]); len(published) > 0 {
+			t.Errorf("corpusGapsAwaitingXX[%s] lists %v, whose case is on disk now (the PR merged): remove them", g, published)
+		}
 	}
 	for g, keys := range corpusGapsAwaitingXX {
 		for k := range keys {
@@ -190,14 +195,22 @@ func strayCorpusGaps(unpublished []string, awaiting map[string]string) []string 
 	return stray
 }
 
+// publishedAwaitingGaps are the awaiting entries of a group (awaiting, its
+// corpusGapsAwaitingXX) that name a case on disk: the PR has merged, so the
+// gap holds like any other, and the entry is dead.
+func publishedAwaitingGaps(plan fixturePlan, awaiting map[string]string) []string {
+	keys := slices.Sorted(maps.Keys(awaiting))
+	unknown := testfixtures.Unknown(planStems(plan), keys)
+	return slices.DeleteFunc(keys, func(k string) bool { return slices.Contains(unknown, k) })
+}
+
 // corpusGapsAwaitingXX are corpus gaps on a case an open xx.hocon PR
 // publishes, by group, with the PR. Absent from the fetch (xx.hocon main
 // before the PR merges), the case is not yet published: a skip, neither a
-// pass nor a fail. Present, its gap holds like any other. Remove the entry
-// once the PR merges.
-var corpusGapsAwaitingXX = map[string]map[string]string{
-	"resolution-model": {"rv121-e23-x5": "o3co/xx.hocon#188"},
-}
+// pass nor a fail. Present (the PR merged), its gap holds like any other,
+// and the inventory fails until the entry is removed. Empty between
+// companions.
+var corpusGapsAwaitingXX = map[string]map[string]string{}
 
 // TestXXCorpusFixtures runs every fixture of every group without a dedicated
 // runner against its sidecar (runFixtureGroup). A case go.hocon does not pass
@@ -221,7 +234,7 @@ func TestXXCorpusFixtures(t *testing.T) {
 // failErrorExpected (an .error case that loads), failStepError (a JSON case
 // that fails to load) or failJSON (it loads, to another value).
 var corpusGaps = map[string]map[string]knownGap{
-	"resolution-model": { // 99, and rv121-e23-x5 once xx.hocon#188 publishes it
+	"resolution-model": { // 100
 		"rv001": {xx67WindowGap, []failureKind{failStepError}},
 		"rv002": {xx67WindowGap, []failureKind{failStepError}},
 		"rv003": {xx67WindowGap, []failureKind{failStepError}},
@@ -289,6 +302,7 @@ var corpusGaps = map[string]map[string]knownGap{
 		"rv116": {xx67WindowGap, []failureKind{failStepError}},
 		"rv117": {xx67WindowGap, []failureKind{failErrorExpected}},
 		"rv118": {xx67WindowGap, []failureKind{failErrorExpected}},
+		"rv121": {xx188StepBGap, []failureKind{failStepError}},
 		"rv122": {xx67WindowGap, []failureKind{failErrorExpected}},
 		"rv123": {xx67WindowGap, []failureKind{failErrorExpected}},
 		"rv124": {xx67WindowGap, []failureKind{failStepError}},
@@ -321,10 +335,6 @@ var corpusGaps = map[string]map[string]knownGap{
 		"rv167": {xx67WindowGap, []failureKind{failStepError}},
 		"rv168": {xx67WindowGap, []failureKind{failStepError}},
 		"rv169": {xx67WindowGap, []failureKind{failErrorExpected}},
-
-		// Keyed by stem: xx.hocon main still has the case as
-		// rv121-e23-x5-pending-step-b, which the runner contract skips.
-		"rv121-e23-x5": {xx188StepBGap, []failureKind{failStepError}},
 	},
 	"resolve-memo": { // 2
 		"rm01": {xx125WindowGap, []failureKind{failStepError}},
