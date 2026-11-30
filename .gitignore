@@ -25,13 +25,15 @@ coverage.out
 # Claude Code (local-only settings)
 .claude/settings.local.json
 
-# Fetched test data (from xx.hocon)
+# Fetched by `make testdata` from xx.hocon, the only source of the
+# conformance fixtures; go.hocon's own test inputs are in testdata/local/.
+testdata/hocon/
 testdata/expected/
 testdata/emitter-roundtrip/
+adapters/testdata-format-ingestion/
 
-# xx.hocon version tracking (local cache marker)
+# The xx.hocon commit the fetched directories hold
 .xx-hocon-version
 
 # Superpowers (development process artifacts)
 docs/superpowers/
-testdata/hocon/array-root/

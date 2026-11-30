@@ -615,7 +615,7 @@ func TestResolver_CircularIncludeDetection(t *testing.T) {
 	// circular_a.conf includes circular_b.conf which includes circular_a.conf.
 	// This must produce a ResolveError with "circular include" rather than
 	// hanging forever or stack-overflowing.
-	baseDir := filepath.Join("..", "..", "testdata", "hocon")
+	baseDir := filepath.Join("..", "..", "testdata", "local")
 	ast, err := parser.Parse(`include "circular_a.conf"`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
