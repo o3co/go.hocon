@@ -164,10 +164,39 @@ func TestFixtureInventory(t *testing.T) {
 			t.Error(err)
 			continue
 		}
-		if len(plan.unpublished) > 0 {
-			t.Errorf("corpusGaps[%s] lists %v, which name no case on disk: remove them", g, plan.unpublished)
+		if stray := strayCorpusGaps(plan.unpublished, corpusGapsAwaitingXX[g]); len(stray) > 0 {
+			t.Errorf("corpusGaps[%s] lists %v, which name no case on disk: remove them", g, stray)
 		}
 	}
+	for g, keys := range corpusGapsAwaitingXX {
+		for k := range keys {
+			if _, ok := corpusGaps[g][k]; !ok {
+				t.Errorf("corpusGapsAwaitingXX[%s] lists %s, which corpusGaps does not: remove it", g, k)
+			}
+		}
+	}
+}
+
+// strayCorpusGaps are the unpublished gaps of a group that await no xx.hocon
+// PR (awaiting, the group's corpusGapsAwaitingXX): a typo, or a case xx.hocon
+// removed.
+func strayCorpusGaps(unpublished []string, awaiting map[string]string) []string {
+	var stray []string
+	for _, k := range unpublished {
+		if _, ok := awaiting[k]; !ok {
+			stray = append(stray, k)
+		}
+	}
+	return stray
+}
+
+// corpusGapsAwaitingXX are corpus gaps on a case an open xx.hocon PR
+// publishes, by group, with the PR. Absent from the fetch (xx.hocon main
+// before the PR merges), the case is not yet published: a skip, neither a
+// pass nor a fail. Present, its gap holds like any other. Remove the entry
+// once the PR merges.
+var corpusGapsAwaitingXX = map[string]map[string]string{
+	"resolution-model": {"rv121-e23-x5": "o3co/xx.hocon#188"},
 }
 
 // TestXXCorpusFixtures runs every fixture of every group without a dedicated
@@ -192,7 +221,7 @@ func TestXXCorpusFixtures(t *testing.T) {
 // failErrorExpected (an .error case that loads), failStepError (a JSON case
 // that fails to load) or failJSON (it loads, to another value).
 var corpusGaps = map[string]map[string]knownGap{
-	"resolution-model": { // 99
+	"resolution-model": { // 99, and rv121-e23-x5 once xx.hocon#188 publishes it
 		"rv001": {xx67WindowGap, []failureKind{failStepError}},
 		"rv002": {xx67WindowGap, []failureKind{failStepError}},
 		"rv003": {xx67WindowGap, []failureKind{failStepError}},
@@ -292,6 +321,10 @@ var corpusGaps = map[string]map[string]knownGap{
 		"rv167": {xx67WindowGap, []failureKind{failStepError}},
 		"rv168": {xx67WindowGap, []failureKind{failStepError}},
 		"rv169": {xx67WindowGap, []failureKind{failErrorExpected}},
+
+		// Keyed by stem: xx.hocon main still has the case as
+		// rv121-e23-x5-pending-step-b, which the runner contract skips.
+		"rv121-e23-x5": {xx188StepBGap, []failureKind{failStepError}},
 	},
 	"resolve-memo": { // 2
 		"rm01": {xx125WindowGap, []failureKind{failStepError}},
@@ -331,6 +364,10 @@ var corpusGaps = map[string]map[string]knownGap{
 
 const xx67WindowGap = "resolution-model (o3co/xx.hocon#67, #125–#128 window): merge stacks, " +
 	"look-back views, restricted lookup, memo and the interim cycle rule — pending go window port"
+
+const xx188StepBGap = "window step (b), o3co/xx.hocon#188 (resolution-model §6.3, E23 rule 1): in the cycle " +
+	"${?b} → b = ${a.y} → a, the optional ${?b} gives MISSING (a = {y: 1}, b = 1), where go.hocon raises " +
+	"an unresolved substitution; port pending"
 
 const xx125WindowGap = "o3co/xx.hocon#67 / #125 window step (a): resolved values memoized per value " +
 	"instance, not per path (resolve-memo), and a stack that re-enters its own object (E23, " +
