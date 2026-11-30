@@ -207,3 +207,84 @@ func TestDeferredResolutionDecodeShapes(t *testing.T) {
 		})
 	}
 }
+
+// An expect key of the other outcome would be skipped, so it fails the
+// scenario (go.hocon#245) with kind "other": no known gap absorbs it, even one
+// that lists every kind the scenario otherwise fails with.
+func TestDeferredResolutionRejectsOtherOutcomeKeys(t *testing.T) {
+	const errorScenario = `description: a required substitution with no value
+sources:
+  receiver:
+    parseString: "a = ${missing}"
+    parseOptions: { resolveSubstitutions: false }
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: false, useSystemEnvironment: false, as: result }
+expect:
+  outcome: error
+  errorCategory: NotResolved
+`
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, base, mutated, want string
+	}{
+		{"errorAt on success", zz01Failing, strings.Replace(zz01Failing, "isResolved: true", "isResolved: true\n  errorAt: 3", 1), "[errorAt] apply only to outcome: error"},
+		{"errorCategory on success", zz01Failing, strings.Replace(zz01Failing, "isResolved: true", "isResolved: true\n  errorCategory: NotResolved", 1), "[errorCategory] apply only to outcome: error"},
+		{"errorContains on success", zz01Failing, strings.Replace(zz01Failing, "isResolved: true", "isResolved: true\n  errorContains: x", 1), "[errorContains] apply only to outcome: error"},
+		{"json on error", errorScenario, errorScenario + "  json: '{}'\n", "[json] apply only to outcome: success"},
+		{"isResolved on error", errorScenario, errorScenario + "  isResolved: false\n", "[isResolved] apply only to outcome: success"},
+		{"getter on error", errorScenario, errorScenario + "  getter:\n    - { path: \"a\", expectString: \"x\" }\n", "[getter] apply only to outcome: success"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Each base fails as a stand-in gap: zz01 with its integer reads,
+			// the error scenario with its category (go reports ResolveError).
+			gap := knownGap{"stand-in", []failureKind{failIntGetter, failIntDecode}}
+			if tc.base == errorScenario {
+				gap = knownGap{"stand-in", []failureKind{failErrorCategory}}
+			}
+			if failure, _ := verdictOf(t, writeScenario(t, dir, "base.yaml", tc.base), gap); failure != "" {
+				t.Fatalf("the unmutated gap should hold: %s", failure)
+			}
+			path := writeScenario(t, dir, "mut.yaml", tc.mutated)
+			rec := recordScenario(t, "mut", path, gap.kinds)
+			if len(rec.failures) != 1 || !strings.HasPrefix(rec.failures[0], "other (not expected for this gap): ") || !strings.Contains(rec.failures[0], tc.want) {
+				t.Fatalf("failures = %v, want one \"other\" failure containing %q", rec.failures, tc.want)
+			}
+			if failure, _ := gapVerdict("mut", gap, rec); !strings.Contains(failure, "failed for another reason") {
+				t.Fatalf("a gap absorbed the key: failure = %q", failure)
+			}
+		})
+	}
+}
+
+// A json expectation on a config that stays unresolved is a JSON failure,
+// not a skip (go.hocon#246), so a gap that lists only isResolved cannot hide
+// it.
+func TestDeferredResolutionJSONOnUnresolved(t *testing.T) {
+	const scenario = `description: the config stays unresolved
+sources:
+  receiver:
+    parseString: "a = 1\nb = ${missing}"
+    parseOptions: { resolveSubstitutions: false }
+build:
+  - { op: take, source: receiver, as: r0 }
+  - { op: resolve, this: r0, allowUnresolved: true, useSystemEnvironment: false, as: result }
+expect:
+  outcome: success
+  isResolved: true
+`
+	dir := t.TempDir()
+	isResolvedOnly := knownGap{"stand-in", []failureKind{failIsResolved}}
+	if failure, _ := verdictOf(t, writeScenario(t, dir, "base.yaml", scenario), isResolvedOnly); failure != "" {
+		t.Fatalf("without json, an isResolved-only gap should hold: %s", failure)
+	}
+	withJSON := strings.Replace(scenario, "isResolved: true", "isResolved: true\n  json: '{\"a\":1}'", 1)
+	path := writeScenario(t, dir, "json.yaml", withJSON)
+	if failure, _ := verdictOf(t, path, isResolvedOnly); !strings.Contains(failure, "JSON (not expected for this gap): scenario zz01: json expected, but the config is unresolved") {
+		t.Fatalf("failure = %q, want the unresolved JSON reported", failure)
+	}
+	both := knownGap{"stand-in", []failureKind{failIsResolved, failJSON}}
+	if failure, skip := verdictOf(t, path, both); failure != "" || skip == "" {
+		t.Fatalf("a gap listing isResolved and JSON should hold: failure = %q", failure)
+	}
+}
