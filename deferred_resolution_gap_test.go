@@ -170,7 +170,7 @@ expect:
 		"overflowing tagged int":              strings.Replace(passing, "expectInt: 1 }", "expectInt: !!int 99999999999999999999 }", 1),
 		"scalar expectArray":                  strings.Replace(passing, `{ path: "a", expectInt: 1 }`, `{ path: "a", expectArray: 1 }`, 1),
 		"block tagged expectInt":              strings.Replace(passing, `    - { path: "a", expectInt: 1 }`, "    - path: a\n      expectInt: !!int |-\n        1", 1),
-		"empty json":                          strings.Replace(passing, "isResolved: true", "isResolved: true\n  json: \"\"", 1),
+		"empty json":                          strings.Replace(passing, `json: '{"a":1}'`, `json: ""`, 1),
 		"empty errorCategory":                 strings.Replace(passing, "isResolved: true", "isResolved: true\n  errorCategory: ''", 1),
 		"empty errorContains":                 strings.Replace(passing, "isResolved: true", "isResolved: true\n  errorContains: \"\"", 1),
 		"empty getter":                        strings.Replace(passing, "  getter:\n    - { path: \"a\", expectInt: 1 }\n", "  getter: []\n", 1),
