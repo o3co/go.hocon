@@ -65,8 +65,11 @@ func TestFixtureGroupPlan(t *testing.T) {
 
 // A broken fetch and a wrong entry each fail the plan.
 func TestFixtureGroupPlanErrors(t *testing.T) {
-	ok := map[string]string{"zz01-a.conf": "a = 1", "zz01-a.x.conf": "a = 2"}
-	sidecars := map[string]string{"zz01-a-expected.json": `{"a":1}`}
+	ok := map[string]string{
+		"zz01-a.conf": "a = 1", "zz01-a.x.conf": "a = 2", "zz02-inner.conf": "b = 1",
+		"zz03-x-pending-step-b.conf": "c = 1", "zz04-input.conf": "d = 1",
+	}
+	sidecars := map[string]string{"zz01-a-expected.json": `{"a":1}`, "zz03-x-pending-step-b-expected.json": `{"c":2}`}
 	for _, tc := range []struct {
 		name   string
 		mutate func(g *fixtureGroup)
@@ -78,6 +81,20 @@ func TestFixtureGroupPlanErrors(t *testing.T) {
 		{"override names no fixture", func(g *fixtureGroup) {
 			g.overrides = map[string]func(*testing.T, fixtureCase){"zz07": nil}
 		}, "[zz07] names no fixture"},
+		{"override for an include target", func(g *fixtureGroup) {
+			g.overrides = map[string]func(*testing.T, fixtureCase){"zz02": nil}
+		}, "[zz02] names no fixture"},
+		{"input names no file", func(g *fixtureGroup) { g.inputs = map[string]string{"zz08-gone": "x"} }, "input zz08-gone names no file"},
+		{"gap on a pending-step-b case", func(g *fixtureGroup) {
+			g.gaps = map[string]knownGap{"zz03": {"stand-in", []failureKind{failJSON}}}
+		}, "which the runner contract skips"},
+		{"gap on an include target", func(g *fixtureGroup) {
+			g.gaps = map[string]knownGap{"zz02-inner": {"stand-in", []failureKind{failJSON}}}
+		}, "on an input or include target"},
+		{"gap on an input", func(g *fixtureGroup) {
+			g.inputs = map[string]string{"zz04-input": "x"}
+			g.gaps = map[string]knownGap{"zz04": {"stand-in", []failureKind{failJSON}}}
+		}, "on an input or include target"},
 		{"key two fixtures share", func(g *fixtureGroup) { g.skips = map[string]string{"zz01": "x"} }, "ID of 2 fixtures"},
 		{"gap of no sidecar kind", func(g *fixtureGroup) {
 			g.gaps = map[string]knownGap{"zz01-a": {"stand-in", []failureKind{failGetter}}}
@@ -158,5 +175,28 @@ func TestFixtureGroupSidecarVerdicts(t *testing.T) {
 	}
 	if _, _, err := findSidecar(cases["zz05"]); err == nil || !strings.Contains(err.Error(), "2 sidecars") {
 		t.Errorf("zz05 has two sidecars: err = %v", err)
+	}
+}
+
+// A fixture without a sidecar runs only under an override; a group-wide check
+// does not stand in for one, and a known gap cannot type it.
+func TestFixtureGroupUnsidecarred(t *testing.T) {
+	c := fixtureCase{id: "zz01", stem: "zz01-a", path: "zz01-a.conf", expected: "exp"}
+	for _, tc := range []struct {
+		name               string
+		kind               sidecarKind
+		hasOverride, isGap bool
+		want               string
+	}{
+		{"sidecar", jsonSidecar, false, false, ""},
+		{"sidecar and gap", errorSidecar, false, true, ""},
+		{"override", noSidecar, true, false, ""},
+		{"nothing", noSidecar, false, false, "would pass unchecked"},
+		{"gap", noSidecar, true, true, "a known gap types a sidecar outcome"},
+	} {
+		got := unsidecarredProblem(c, tc.kind, tc.hasOverride, tc.isGap)
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: problem = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

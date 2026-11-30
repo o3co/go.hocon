@@ -23,10 +23,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	hocon "github.com/o3co/go.hocon"
 )
 
 // dedicatedRunner is the test file that runs a group, and the text that
-// shows it reads the group's directory: `<group>"` unless marker is set.
+// shows it reads the group's directory: `<group>"` unless marker is set. The
+// marker check is a cheap guard against a runner that was removed or renamed,
+// not a proof that the runner enumerates the group: runFixtureGroup and the
+// testfixtures guards do that.
 type dedicatedRunner struct {
 	file, marker string
 }
@@ -137,6 +142,30 @@ func TestFixtureInventory(t *testing.T) {
 	for g := range corpusGaps {
 		if !slices.Contains(corpus, g) {
 			t.Errorf("corpusGaps lists %s, which the corpus does not run", g)
+		}
+	}
+	for _, g := range corpus {
+		// The corpus runs .conf cases only; another fixture kind would sit
+		// on disk unrun.
+		entries, err := os.ReadDir(filepath.Join(fixtureRoot, g))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") && !strings.HasSuffix(e.Name(), ".md") {
+				t.Errorf("corpus group %s holds %s, which the corpus runner does not run: give the group a dedicated runner", g, e.Name())
+			}
+		}
+		// Corpus gaps are measured on the fetched tree, so each names a case
+		// on disk; one that does not is a typo or a case xx.hocon removed.
+		plan, err := planFixtureGroup(fixtureGroup{name: g, gaps: corpusGaps[g]})
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if len(plan.unpublished) > 0 {
+			t.Errorf("corpusGaps[%s] lists %v, which name no case on disk: remove them", g, plan.unpublished)
 		}
 	}
 }
@@ -310,3 +339,24 @@ const xx125WindowGap = "o3co/xx.hocon#67 / #125 window step (a): resolved values
 const xx123Gap = "S13.10 (o3co/xx.hocon#123): a required substitution whose target an undefined " +
 	"optional removed resolves silently instead of failing; the -pending-125 and -window cases need " +
 	"the #125 merge stacks too — pending go window port (o3co/xx.hocon#67)"
+
+// TestInternalRunnerGroupSidecars runs the full sidecar check on the two
+// groups whose dedicated runner sits in an internal package and asserts only
+// "error" or "no error" there (internal/resolver concat-errors,
+// internal/parser include-reservation): here each -expected.json value is
+// compared too. ir03 and ir04 have no sidecar (Lightbend accepts them);
+// go.hocon rejects them per HOCON.md L570 (E9).
+func TestInternalRunnerGroupSidecars(t *testing.T) {
+	mustFail := func(t *testing.T, c fixtureCase) {
+		if _, err := hocon.ParseFile(c.path); err == nil {
+			t.Errorf("%s: go.hocon must reject it (strict S12.5, HOCON.md L570), got success", c.stem)
+		}
+	}
+	t.Run("concat-errors", func(t *testing.T) { runFixtureGroup(t, fixtureGroup{name: "concat-errors"}) })
+	t.Run("include-reservation", func(t *testing.T) {
+		runFixtureGroup(t, fixtureGroup{
+			name:      "include-reservation",
+			overrides: map[string]func(*testing.T, fixtureCase){"ir03": mustFail, "ir04": mustFail},
+		})
+	})
+}

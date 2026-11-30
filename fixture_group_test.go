@@ -81,7 +81,7 @@ type fixtureGroup struct {
 	skips     map[string]string                          // key → why the fixture is not run
 	prepare   func(t *testing.T, c fixtureCase)          // runs first (env-var-list's .env sidecar)
 	load      func(c fixtureCase) (*hocon.Config, error) // hocon.ParseFile when nil
-	check     func(t *testing.T, c fixtureCase)          // an assertion of go.hocon's own on every fixture
+	check     func(t *testing.T, c fixtureCase)          // an assertion of go.hocon's own on every fixture; not a stand-in for a sidecar
 	overrides map[string]func(t *testing.T, c fixtureCase)
 	gaps      map[string]knownGap
 }
@@ -105,9 +105,10 @@ type fixturePlan struct {
 }
 
 // planFixtureGroup lists g's fixtures. It fails when the fetch is broken (a
-// directory missing or empty) and when an entry of g is wrong: an override,
-// skip or input that names no fixture, a key two fixtures share, or a gap
-// whose kind is not a sidecar outcome.
+// directory missing or empty) and when an entry of g is wrong: an override or
+// skip that names no fixture, an input that names no file, a key two
+// fixtures share, a gap whose kind is not a sidecar outcome, and a gap on a
+// fixture that never runs (an input, or a pending-step-b case).
 func planFixtureGroup(g fixtureGroup) (fixturePlan, error) {
 	ext := g.ext
 	if ext == "" {
@@ -124,36 +125,8 @@ func planFixtureGroup(g fixtureGroup) (fixturePlan, error) {
 		}
 	}
 
-	var problems []string
-	keys := slices.Concat(slices.Collect(maps.Keys(g.overrides)), slices.Collect(maps.Keys(g.skips)), slices.Collect(maps.Keys(g.inputs)))
-	if unknown := testfixtures.Unknown(stems, keys); len(unknown) > 0 {
-		problems = append(problems, fmt.Sprintf("override, skip or input %v names no fixture in %s", unknown, dir))
-	}
-	byID := map[string]int{}
-	for _, s := range stems {
-		if !testfixtures.IsIncludeTarget(s) {
-			byID[testfixtures.ID(s)]++
-		}
-	}
-	for _, k := range slices.Concat(keys, slices.Collect(maps.Keys(g.gaps))) {
-		if byID[k] > 1 && !slices.Contains(stems, k) {
-			problems = append(problems, fmt.Sprintf("key %s is the ID of %d fixtures: key them by stem", k, byID[k]))
-		}
-	}
 	var plan fixturePlan
-	for _, k := range slices.Sorted(maps.Keys(g.gaps)) {
-		if err := checkSidecarGapEntry(g.gaps[k]); err != nil {
-			problems = append(problems, fmt.Sprintf("known gap %s: %v", k, err))
-		}
-		if len(testfixtures.Unknown(stems, []string{k})) > 0 {
-			plan.unpublished = append(plan.unpublished, k)
-		}
-	}
-	if len(problems) > 0 {
-		slices.Sort(problems)
-		return fixturePlan{}, fmt.Errorf("%s: %s", dir, strings.Join(problems, "; "))
-	}
-
+	var caseStems []string
 	for _, s := range stems {
 		c := fixtureCase{id: testfixtures.ID(s), stem: s, path: filepath.Join(dir, s+ext), expected: expected}
 		if _, ok := g.inputs[s]; ok {
@@ -163,9 +136,51 @@ func planFixtureGroup(g fixtureGroup) (fixturePlan, error) {
 			continue
 		}
 		plan.cases = append(plan.cases, c)
+		caseStems = append(caseStems, s)
 	}
 	if len(plan.cases) == 0 {
 		return fixturePlan{}, fmt.Errorf("%s holds no fixture, only inputs and include targets — the fetch is broken; run `make testdata`", dir)
+	}
+
+	var problems []string
+	keys := slices.Concat(slices.Collect(maps.Keys(g.overrides)), slices.Collect(maps.Keys(g.skips)))
+	if unknown := testfixtures.Unknown(caseStems, keys); len(unknown) > 0 {
+		problems = append(problems, fmt.Sprintf("override or skip %v names no fixture in %s", unknown, dir))
+	}
+	for _, k := range slices.Sorted(maps.Keys(g.inputs)) {
+		if !slices.Contains(stems, k) {
+			problems = append(problems, fmt.Sprintf("input %s names no file in %s", k, dir))
+		}
+	}
+	byID := map[string]int{}
+	for _, c := range plan.cases {
+		byID[c.id]++
+	}
+	for _, k := range slices.Concat(keys, slices.Collect(maps.Keys(g.gaps))) {
+		if byID[k] > 1 && !slices.Contains(caseStems, k) {
+			problems = append(problems, fmt.Sprintf("key %s is the ID of %d fixtures: key them by stem", k, byID[k]))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(g.gaps)) {
+		if err := checkSidecarGapEntry(g.gaps[k]); err != nil {
+			problems = append(problems, fmt.Sprintf("known gap %s: %v", k, err))
+		}
+		switch {
+		case len(testfixtures.Unknown(caseStems, []string{k})) == 0:
+			for _, c := range plan.cases {
+				if (c.stem == k || c.id == k) && strings.HasSuffix(c.stem, pendingStepB) {
+					problems = append(problems, fmt.Sprintf("known gap %s is on %s, which the runner contract skips", k, c.stem))
+				}
+			}
+		case len(testfixtures.Unknown(stems, []string{k})) == 0:
+			problems = append(problems, fmt.Sprintf("known gap %s is on an input or include target, which never runs", k))
+		default:
+			plan.unpublished = append(plan.unpublished, k)
+		}
+	}
+	if len(problems) > 0 {
+		slices.Sort(problems)
+		return fixturePlan{}, fmt.Errorf("%s: %s", dir, strings.Join(problems, "; "))
 	}
 	return plan, nil
 }
@@ -176,7 +191,7 @@ func checkSidecarGapEntry(gap knownGap) error {
 	if err := checkGapEntry(gap); err != nil {
 		return err
 	}
-	if len(gap.kinds) != 1 || !slices.Contains([]failureKind{failErrorExpected, failStepError, failJSON}, gap.kinds[0]) {
+	if len(gap.kinds) != 1 || !slices.Contains(sidecarGapKinds, gap.kinds[0]) {
 		return fmt.Errorf("lists %v; a sidecar fixture fails with one of %q, %q or %q",
 			gap.kinds, failErrorExpected, failStepError, failJSON)
 	}
@@ -224,13 +239,11 @@ func runFixtureCase(t *testing.T, g fixtureGroup, c fixtureCase) {
 	}
 	override, hasOverride := lookup(g.overrides, c)
 	gap, isGap := lookup(g.gaps, c)
+	if problem := unsidecarredProblem(c, kind, hasOverride, isGap); problem != "" {
+		t.Fatal(problem)
+	}
 	var gapSkip string
-	switch {
-	case kind == noSidecar && isGap:
-		t.Fatalf("%s: a known gap types a sidecar outcome, and %s has no sidecar in %s", c.id, c.stem, c.expected)
-	case kind == noSidecar && !hasOverride && g.check == nil:
-		t.Fatalf("%s has no sidecar in %s and no override: it would pass unchecked", c.path, c.expected)
-	case kind != noSidecar:
+	if kind != noSidecar {
 		var kinds []failureKind
 		if isGap {
 			kinds = gap.kinds
@@ -255,6 +268,22 @@ func runFixtureCase(t *testing.T, g fixtureGroup, c fixtureCase) {
 	if gapSkip != "" {
 		t.Skip(gapSkip)
 	}
+}
+
+// unsidecarredProblem is why fixture c cannot run, or "": a fixture with no
+// sidecar needs an override (a group-wide check does not stand in for one,
+// since it may assert nothing on such a fixture), and cannot be a known gap,
+// which types a sidecar outcome.
+func unsidecarredProblem(c fixtureCase, kind sidecarKind, hasOverride, isGap bool) string {
+	switch {
+	case kind != noSidecar:
+		return ""
+	case isGap:
+		return fmt.Sprintf("%s: a known gap types a sidecar outcome, and %s has no sidecar in %s", c.id, c.stem, c.expected)
+	case !hasOverride:
+		return fmt.Sprintf("%s has no sidecar in %s and no override: it would pass unchecked", c.path, c.expected)
+	}
+	return ""
 }
 
 type sidecarKind int
