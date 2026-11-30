@@ -50,6 +50,11 @@ go test ./internal/resolver/...
 go test -v -run TestLightbend ./...
 ```
 
+The Test workflow also runs nightly on `develop` (schedule), so a change to
+xx.hocon `main` that breaks this module shows up within a day. GitHub disables
+scheduled workflows after 60 days without repository activity; if the nightly
+stops, re-enable it in the Actions tab.
+
 ### The adapters module
 
 `adapters/` is a **separate Go module**, so `./...` at the repository root

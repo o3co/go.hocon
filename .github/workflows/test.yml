@@ -5,6 +5,11 @@ on:
     branches: [develop, main, "release/**"]
   push:
     branches: [develop, main, "release/**"]
+  # Nightly on the default branch: the fixtures come from xx.hocon main, so an
+  # xx change that breaks this impl is caught within a day, not on the next push.
+  schedule:
+    - cron: "57 3 * * *"
+  workflow_dispatch:
 
 # The repository default is write, so a workflow that says nothing gets it.
 # Nothing here writes; Codecov uploads with CODECOV_TOKEN, not with OIDC.
