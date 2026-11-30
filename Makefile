@@ -17,18 +17,21 @@ FETCHED := testdata/hocon:testdata/hocon \
 .PHONY: testdata test test-adapters test-all
 
 # The commit is read with `git ls-remote` (no REST API rate limit), or taken
-# from XX_SHA (CI passes the commit its cache key names), and that commit's
-# archive is downloaded, so .xx-hocon-version always names the content on
-# disk. Nothing is replaced until the archive is extracted and holds every
-# source directory, and the version file is removed first: a fetch stopped
-# halfway fetches again next time.
-XX_SHA ?=
+# from `make testdata XX_HOCON_SHA=<commit>` (CI passes the commit its cache
+# key names), and that commit's archive is downloaded, so .xx-hocon-version
+# always names the content on disk. Nothing is replaced until the archive is
+# extracted and holds every source directory, and the version file is removed
+# first: a fetch stopped halfway fetches again next time.
+XX_HOCON_SHA ?=
 
 testdata:
 	@set -e; \
-	remote_sha="$(XX_SHA)"; \
+	remote_sha="$(XX_HOCON_SHA)"; \
 	[ -n "$$remote_sha" ] || remote_sha=$$(git ls-remote "https://github.com/$(TESTDATA_REPO).git" "refs/heads/$(TESTDATA_REF)" | cut -f1); \
-	[ -n "$$remote_sha" ] || { echo "cannot read the $(TESTDATA_REPO) $(TESTDATA_REF) commit" >&2; exit 1; }; \
+	case "$$remote_sha" in \
+	  *[!0-9a-f]*|"") echo "cannot read the $(TESTDATA_REPO) $(TESTDATA_REF) commit (got '$$remote_sha')" >&2; exit 1 ;; \
+	esac; \
+	[ $${#remote_sha} -eq 40 ] || { echo "'$$remote_sha' is not a full commit sha" >&2; exit 1; }; \
 	present=1; \
 	for pair in $(FETCHED); do [ -d "$${pair#*:}" ] || present=0; done; \
 	if [ $$present = 1 ] && [ -f .xx-hocon-version ] && [ "$$(cat .xx-hocon-version)" = "$$remote_sha" ]; then \

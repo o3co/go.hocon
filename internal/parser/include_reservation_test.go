@@ -38,7 +38,8 @@ const (
 // implErrors lists fixtures that xx.hocon classifies as Lightbend-quirk
 // silent-accept (no .error sidecar) but go.hocon enforces as parse errors per
 // HOCON.md L570 strict-spec posture.
-// Keyed by fixture ID.
+// Keyed by fixture ID. TestInternalRunnerGroupSidecars (fixture_corpus_test.go)
+// pins the same list: change both together.
 var implErrors = map[string]bool{
 	"ir03": true, // ir03-include-dot-foo-equals
 	"ir04": true, // ir04-include-nested-object

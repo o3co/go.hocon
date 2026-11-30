@@ -60,7 +60,7 @@ jobs:
       # The commit the cache key names, so a main that moves between the two
       # steps cannot save a newer tree under an older key.
       - name: Fetch the xx.hocon fixtures
-        run: make testdata XX_SHA=${{ steps.xx.outputs.sha }}
+        run: make testdata XX_HOCON_SHA=${{ steps.xx.outputs.sha }}
 
       - name: Verify modules
         run: go mod verify

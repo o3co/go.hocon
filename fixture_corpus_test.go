@@ -345,7 +345,8 @@ const xx123Gap = "S13.10 (o3co/xx.hocon#123): a required substitution whose targ
 // "error" or "no error" there (internal/resolver concat-errors,
 // internal/parser include-reservation): here each -expected.json value is
 // compared too. ir03 and ir04 have no sidecar (Lightbend accepts them);
-// go.hocon rejects them per HOCON.md L570 (E9).
+// go.hocon rejects them per HOCON.md L570 (E9) — the same list as implErrors
+// in internal/parser/include_reservation_test.go: change both together.
 func TestInternalRunnerGroupSidecars(t *testing.T) {
 	mustFail := func(t *testing.T, c fixtureCase) {
 		if _, err := hocon.ParseFile(c.path); err == nil {
