@@ -11,6 +11,7 @@ package hocon_test
 // Tests of runFixtureGroup's planning and verdicts, on synthetic groups.
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -130,13 +131,14 @@ func TestFixtureGroupSidecarVerdicts(t *testing.T) {
 			"zz01-ok.conf": "a = 1", "zz02-mismatch.conf": "a = 2", "zz03-loads.conf": "a = 1",
 			"zz04-fails.conf": "a = ${missing}", "zz05-two.conf": "a = 1",
 			"zz06-category.conf": "a = ${missing}", "zz07-no-category.conf": "a = ${missing}",
-			"zz08-right.conf": "a = ${missing}", "zz09-legacy.conf": "a = ${missing}",
+			"zz08-right.conf": "a = ${missing}", "zz09-legacy.conf": "a = ${missing}", "zz10-no-prefix.conf": "a = ${a}",
 		},
 		map[string]string{
 			"zz01-ok-expected.json": `{"a":1}`, "zz02-mismatch-expected.json": `{"a":1}`, "zz03-loads.error": errorText("ResolveError"),
 			"zz04-fails-expected.json": `{"a":1}`, "zz05-two-expected.json": `{"a":1}`, "zz05-two.error": "",
 			"zz06-category.error": errorText("CycleError"), "zz07-no-category.error": "Exception class: X\nMessage: m\n",
-			"zz08-right.error": errorText("ResolveError"), "zz09-legacy-expected-error.json": `{"category":"CycleError"}`,
+			"zz10-no-prefix.error": "Exception class: X\nCycleError\nMessage: m\n",
+			"zz08-right.error":     errorText("ResolveError"), "zz09-legacy-expected-error.json": `{"category":"CycleError"}`,
 		})
 	plan, err := planFixtureGroup(fixtureGroup{name: g.name, dir: g.dir, expectedDir: g.expectedDir})
 	if err != nil {
@@ -190,8 +192,10 @@ func TestFixtureGroupSidecarVerdicts(t *testing.T) {
 	// An error sidecar without a category is a fault of the fixture: no gap
 	// holds it, whatever its kinds.
 	gap := knownGap{"stand-in", []failureKind{failErrorCategory, failErrorExpected}}
-	if failure, _ := gapVerdict("zz07", gap, run("zz07", gap.kinds)); !strings.Contains(failure, "names no error category") {
-		t.Errorf("zz07 (no category) under a gap: failure = %q, want the fixture fault", failure)
+	for _, id := range []string{"zz07", "zz10"} { // no Category line; a category name without its "Category: "
+		if failure, _ := gapVerdict(id, gap, run(id, gap.kinds)); !strings.Contains(failure, "names no error category") {
+			t.Errorf("%s under a gap: failure = %q, want the fixture fault", id, failure)
+		}
 	}
 	if _, _, err := findSidecar(cases["zz05"]); err == nil || !strings.Contains(err.Error(), "2 sidecars") {
 		t.Errorf("zz05 has two sidecars: err = %v", err)
@@ -349,6 +353,15 @@ func TestFixtureGroupExpectation(t *testing.T) {
 		}
 		if rec := recordRun(t, nil, func(st scenarioT) { checkSidecar(st, lg, c, errorSidecar, c.sidecar(".error"), "o3co-limit") }); len(rec.failures) != 0 {
 			t.Errorf("%s with a limit error: failures = %v", c.id, rec.failures)
+		}
+		// An error of no category is failOther even in an o3co-limit case: no
+		// gap (a failNotLimit one included) holds it.
+		ng := g
+		ng.load = func(fixtureCase) (*hocon.Config, error) { return nil, errors.New("a crash") }
+		if rec := recordRun(t, []failureKind{failNotLimit}, func(st scenarioT) {
+			checkSidecar(st, ng, c, errorSidecar, c.sidecar(".error"), "o3co-limit")
+		}); len(rec.mismatches) != 0 || len(rec.failures) != 1 {
+			t.Errorf("%s with an error of no category: mismatches %v, failures %v; want one failure of no gap kind", c.id, rec.mismatches, rec.failures)
 		}
 		// Without the o3co-limit kind, the sidecar's category decides:
 		// zz01's undefined substitution is not its ResolutionLimit.

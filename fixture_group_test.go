@@ -231,8 +231,7 @@ func checkSidecarGapEntry(gap knownGap) error {
 		return err
 	}
 	if len(gap.kinds) != 1 || !slices.Contains(sidecarGapKinds, gap.kinds[0]) {
-		return fmt.Errorf("lists %v; a sidecar fixture fails with one of %q, %q or %q",
-			gap.kinds, failErrorExpected, failStepError, failJSON)
+		return fmt.Errorf("lists %v; a sidecar fixture fails with one of %q", gap.kinds, sidecarGapKinds)
 	}
 	return nil
 }
@@ -390,11 +389,12 @@ func checkSidecar(st scenarioT, g fixtureGroup, c fixtureCase, kind sidecarKind,
 		switch got := categoryOf(err); {
 		case err == nil:
 			reportFailure(st, failErrorExpected, "%s loads, and %s expects an error", c.path, sidecar)
+		case got == catNone:
+			// an error of no category (an internal error, a crash) is never a
+			// gap, an o3co-limit case's included
+			reportFailure(st, failOther, "%s: want %s, got an error of no category (%T %v)", c.path, wantCat.scenarioName(), err, err)
 		case expectation == "o3co-limit" && got != catResolutionLimit:
 			reportFailure(st, failNotLimit, "%s: %v (an o3co-limit case must fail with its resolution-limit error)", c.path, err)
-		case got == catNone:
-			// an error of no category (an internal error, a crash) is never a gap
-			reportFailure(st, failOther, "%s: want %s, got an error of no category (%T %v)", c.path, wantCat.scenarioName(), err, err)
 		case got != wantCat:
 			reportFailure(st, failErrorCategory, "%s: want %s, got %q (%T %v)", c.path, wantCat.scenarioName(), got.scenarioName(), err, err)
 		}
@@ -440,7 +440,9 @@ func sidecarCategory(sidecar string) (fixtureCategory, error) {
 		}
 		name = rec.Category
 	} else if lines := strings.Split(string(data), "\n"); len(lines) > 1 {
-		name, _ = strings.CutPrefix(lines[1], "Category: ")
+		if n, ok := strings.CutPrefix(lines[1], "Category: "); ok {
+			name = n
+		}
 	}
 	c, ok := errcategory.ByName(name)
 	if !ok {

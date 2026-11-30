@@ -16,7 +16,8 @@ package hocon_test
 // fixture fails with exactly the gap's kinds: a gap that passes, fails with
 // another kind, or fails for a reason of no kind fails the run. The
 // deferred-resolution runner uses every kind up to failDoubleDecode; the sidecar
-// runner (runFixtureGroup) uses failJSON, failErrorExpected and failStepError;
+// runner (runFixtureGroup) uses failJSON, failErrorExpected, failErrorCategory,
+// failNotLimit and failStepError;
 // the model-corpora runner (model_corpora_test.go) adds the kept form, its
 // weight and the time budget.
 

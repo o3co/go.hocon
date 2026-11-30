@@ -173,6 +173,35 @@ func TestFixtureInventory(t *testing.T) {
 			t.Errorf("corpusGapsAwaitingXX[%s] lists %v, whose case is on disk now (the PR merged): remove them", g, published)
 		}
 	}
+	// The gaps of dedicated runners: a group with a dedicated runner, each key
+	// a case on disk (a typo or a removed case would otherwise skip forever as
+	// "not yet published").
+	for g, gaps := range dedicatedRunnerGaps {
+		if _, ok := dedicatedGroups[g]; !ok {
+			t.Errorf("dedicatedRunnerGaps lists %s, which has no dedicated runner", g)
+			continue
+		}
+		plan, err := planFixtureGroup(fixtureGroup{name: g, gaps: gaps})
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if len(plan.unpublished) > 0 {
+			t.Errorf("dedicatedRunnerGaps[%s] lists %v, which name no case on disk: remove them", g, plan.unpublished)
+		}
+	}
+	// A category gap is typed by the categories wanted and given
+	// (fixture-conventions "Semantics for conformance test runners"): each
+	// failErrorCategory gap has its pin.
+	for _, table := range []map[string]map[string]knownGap{corpusGaps, dedicatedRunnerGaps} {
+		for g, gaps := range table {
+			for k, gap := range gaps {
+				if slices.Contains(gap.kinds, failErrorCategory) && corpusGapPins[g][k] == "" {
+					t.Errorf("%s/%s: a failErrorCategory gap needs its pin in corpusGapPins (want X, got \"Y\")", g, k)
+				}
+			}
+		}
+	}
 	for g, pins := range corpusGapPins {
 		for k := range pins {
 			_, corpus := corpusGaps[g][k]
@@ -240,8 +269,10 @@ func TestXXCorpusFixtures(t *testing.T) {
 // corpusGaps are the corpus cases go.hocon does not pass yet, by group. All
 // are in the resolver-window groups go has not ported (o3co/xx.hocon#67):
 // the table is the port's checklist. The kind is the case's one outcome:
-// failErrorExpected (an .error case that loads), failStepError (a JSON case
-// that fails to load) or failJSON (it loads, to another value).
+// failErrorExpected (an .error case that loads), failErrorCategory (it fails
+// with another category; pinned to the pair in corpusGapPins), failNotLimit
+// (an o3co-limit case that fails with another error), failStepError (a JSON
+// case that fails to load) or failJSON (it loads, to another value).
 var corpusGaps = map[string]map[string]knownGap{
 	"resolution-model": { // 101
 		"rv001": {xx67WindowGap, []failureKind{failStepError}},

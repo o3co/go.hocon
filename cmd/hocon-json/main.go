@@ -74,7 +74,7 @@ func emitError(err error) {
 	if mErr != nil {
 		// Last resort: still emit a single-line __error__ object (never a blank
 		// line) so the harness can classify this as an error rather than broken.
-		fmt.Printf("{\"__error__\":{\"type\":%q,\"message\":\"json marshal failed\"}}\n", rec.Error.Type)
+		fmt.Printf("{\"__error__\":{\"type\":%q,\"message\":\"json marshal failed\",\"category\":null}}\n", rec.Error.Type)
 		return
 	}
 	fmt.Println(string(b))

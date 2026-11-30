@@ -14,6 +14,8 @@ package hocon_test
 // §0). The runners compare the category exactly.
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	hocon "github.com/o3co/go.hocon"
@@ -54,6 +56,21 @@ var scenarioCategories = map[string]bool{
 // categoryOf is the category of an error a parse, a resolve or a step of a
 // scenario returns.
 func categoryOf(err error) fixtureCategory { return fixtureCategory(errcategory.Of(err)) }
+
+// includingBad writes a document that includes a file with a syntax error and
+// returns its path: the include's own parser error reaches the caller.
+func includingBad(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bad.conf"), []byte("a = {"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(dir, "main.conf")
+	if err := os.WriteFile(main, []byte(`include "bad.conf"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return main
+}
 
 // The mapping, on the errors go.hocon returns (built ones only for the
 // resolution bounds, which need a large input to reach): each category, and
@@ -113,6 +130,8 @@ func TestFixtureCategory(t *testing.T) {
 		{"unreadable include", &hocon.ResolveError{Message: "cannot read include file: x"}, catParse},
 		{"included array root", &hocon.ResolveError{Message: "included file has array at file root — x"}, catType},
 		{"missing top-level file", fileErr("/nonexistent/xx153.conf"), catParse},
+		{"syntax error in an included file", fileErr(includingBad(t)), catParse},
+		{"package not in the registry", parseErr(`include package("xx153.example/none", "a.conf")`), catParse},
 	} {
 		if got := categoryOf(tc.err); got != tc.want {
 			t.Errorf("%s: categoryOf(%v) = %q, want %q", tc.name, tc.err, got.scenarioName(), tc.want.scenarioName())

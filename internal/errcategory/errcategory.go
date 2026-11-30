@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	hocon "github.com/o3co/go.hocon"
+	"github.com/o3co/go.hocon/internal/parser"
 )
 
 // Category is an error category of the fixtures.
@@ -64,12 +65,17 @@ const arrayAtRoot = "document has type array rather than object at file root"
 // loadTime are the starts of the ResolveErrors raised while loading an include:
 // §0's parse-error category covers load-time failures, a missing required
 // include among them.
-var loadTime = []string{"circular include: ", "cannot read include file: ", "cannot parse include file: "}
+var loadTime = []string{
+	"circular include: ", "cannot read include file: ", "cannot parse include file: ", "cannot stat include file: ",
+	"cannot determine working directory: ",
+	"package(", // a package include that cannot be looked up (not in the registry, no lookup configured)
+}
 
 // Of is the category of an error a parse, a resolve, a getter or a step of a
 // scenario returns.
 func Of(err error) Category {
 	var pe *hocon.ParseError
+	var ppe *parser.Error
 	var re *hocon.ResolveError
 	var ce *hocon.ConfigError
 	switch {
@@ -79,6 +85,10 @@ func Of(err error) Category {
 		return NotResolved
 	case errors.As(err, &pe):
 		// the top-level file that cannot be read is a ParseError too (Lightbend's IO)
+		return Parse
+	case errors.As(err, &ppe):
+		// a syntax error in an included file: the parser's own error, returned
+		// as is or as the Cause of a package include's ResolveError
 		return Parse
 	case errors.As(err, &re):
 		m := re.Message
