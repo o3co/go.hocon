@@ -25,14 +25,9 @@ import (
 	hocon "github.com/o3co/go.hocon"
 )
 
-const (
-	qcConfDir     = "testdata/hocon/quoted-control"
-	qcExpectedDir = "testdata/expected/quoted-control"
-)
-
-// TestS1_2_4_QuotedControlFixtures drives qc01–qc12.
+// TestS1_2_4_QuotedControlFixtures drives every quoted-control fixture.
 func TestS1_2_4_QuotedControlFixtures(t *testing.T) {
-	runSidecarFixtures(t, "quoted-control", qcConfDir, qcExpectedDir)
+	runFixtureGroup(t, fixtureGroup{name: "quoted-control"})
 }
 
 // TestS1_2_4_RawControlInQuotedStringRejected sweeps the whole C0 range in

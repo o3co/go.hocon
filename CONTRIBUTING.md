@@ -28,8 +28,11 @@ The library itself has no external dependencies. `gopkg.in/yaml.v3` is a
 test-only dependency (the fixture scenario runner).
 
 `make testdata` fetches the xx.hocon conformance fixtures, as CI does. Run it
-after cloning and again when the fixtures move: without them the conformance
-tests skip silently instead of failing.
+after cloning and again when the fixtures move. xx.hocon is their only source:
+`testdata/hocon/`, `testdata/expected/`, `testdata/emitter-roundtrip/` and
+`adapters/testdata-format-ingestion/` are fetched, gitignored and never
+committed, and without them the conformance tests fail. Inputs of go.hocon's
+own tests go in `testdata/local/`.
 
 ## Running Tests
 

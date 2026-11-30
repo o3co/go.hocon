@@ -8,7 +8,7 @@
 
 // Package hocon_test — E11 include package(...) conformance tests.
 //
-// Drives all 14 ipk* fixtures from testdata/hocon/include-package/ and
+// Drives every ipk* fixture of testdata/hocon/include-package/ and
 // asserts expected outcomes (success, parse error, registration error, cycle error).
 //
 // Per-impl override: ipk03 (registration collision) is go.hocon-specific; the
@@ -26,13 +26,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/o3co/go.hocon"
+	hocon "github.com/o3co/go.hocon"
+	"github.com/o3co/go.hocon/internal/testfixtures"
 )
 
-const (
-	ipkConfDir = "testdata/hocon/include-package"
-	ipkPkgDir  = "testdata/hocon/include-package/_packages"
-)
+const ipkPkgDir = "testdata/hocon/include-package/_packages"
 
 // ipkOutcome classifies the expected test outcome.
 type ipkOutcome int
@@ -203,71 +201,68 @@ func ipkFixtures(t *testing.T) []ipkFixture {
 	}
 }
 
-// TestE11IncludePackageConformance drives all 14 ipk* fixtures.
+// TestE11IncludePackageConformance drives every ipk* fixture of
+// include-package/ (the `_packages/` directory holds package content, not
+// fixtures). xx.hocon ships no sidecar for the group (Lightbend has no
+// package(...)), so each fixture's outcome is an override from ipkFixtures,
+// and a fixture without one fails.
 func TestE11IncludePackageConformance(t *testing.T) {
-	if _, err := os.Stat(ipkConfDir); os.IsNotExist(err) {
-		t.Skipf("include-package fixtures not found at %s", ipkConfDir)
-		return
+	overrides := map[string]func(*testing.T, fixtureCase){}
+	for _, fix := range ipkFixtures(t) {
+		overrides[testfixtures.ID(fix.name)] = func(t *testing.T, c fixtureCase) { runIPKFixture(t, fix, c.path) }
+	}
+	runFixtureGroup(t, fixtureGroup{name: "include-package", noExpected: true, overrides: overrides})
+}
+
+// runIPKFixture registers fix's packages in a fresh registry, then checks the
+// outcome of parsing confPath.
+func runIPKFixture(t *testing.T, fix ipkFixture, confPath string) {
+	t.Helper()
+	// Reset registry before each sub-test for isolation.
+	hocon.ResetPackageRegistry()
+	t.Cleanup(hocon.ResetPackageRegistry)
+
+	// Run setup (registration).
+	if fix.setup != nil {
+		fix.setup(t)
 	}
 
-	fixtures := ipkFixtures(t)
+	switch fix.outcome {
+	case ipkRegistrationError:
+		// ipk03: registration error is asserted inside setup; nothing more to do.
+		// The fixture .conf itself can be parsed or not — we don't assert on it.
+		// The test passes because setup already verified the collision error.
+		t.Log("registration error verified in setup; fixture parse not asserted")
 
-	for _, fix := range fixtures {
-		fix := fix
-		t.Run(fix.name, func(t *testing.T) {
-			// Reset registry before each sub-test for isolation.
-			hocon.ResetPackageRegistry()
-			t.Cleanup(hocon.ResetPackageRegistry)
-
-			// Run setup (registration).
-			if fix.setup != nil {
-				fix.setup(t)
+	case ipkParseError, ipkCycleError:
+		cfg, err := hocon.ParseFile(confPath)
+		if err == nil {
+			t.Errorf("%s: expected error (outcome=%v), got success (cfg=%v)", fix.name, fix.outcome, cfg)
+			return
+		}
+		if fix.outcome == ipkCycleError {
+			// Cycle errors should mention "circular" in the message.
+			if !strings.Contains(err.Error(), "circular") {
+				t.Errorf("%s: expected error mentioning 'circular', got: %v", fix.name, err)
 			}
+		}
 
-			confPath := filepath.Join(ipkConfDir, fix.name+".conf")
-			if _, err := os.Stat(confPath); os.IsNotExist(err) {
-				t.Skipf("fixture file not found: %s", confPath)
-				return
+	case ipkSuccess:
+		cfg, err := hocon.ParseFile(confPath)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", fix.name, err)
+		}
+		if fix.wantResult != nil {
+			got := make(map[string]any)
+			if err := cfg.Unmarshal(&got); err != nil {
+				t.Fatalf("%s: Unmarshal: %v", fix.name, err)
 			}
-
-			switch fix.outcome {
-			case ipkRegistrationError:
-				// ipk03: registration error is asserted inside setup; nothing more to do.
-				// The fixture .conf itself can be parsed or not — we don't assert on it.
-				// The test passes because setup already verified the collision error.
-				t.Log("registration error verified in setup; fixture parse not asserted")
-
-			case ipkParseError, ipkCycleError:
-				cfg, err := hocon.ParseFile(confPath)
-				if err == nil {
-					t.Errorf("%s: expected error (outcome=%v), got success (cfg=%v)", fix.name, fix.outcome, cfg)
-					return
-				}
-				if fix.outcome == ipkCycleError {
-					// Cycle errors should mention "circular" in the message.
-					if !strings.Contains(err.Error(), "circular") {
-						t.Errorf("%s: expected error mentioning 'circular', got: %v", fix.name, err)
-					}
-				}
-
-			case ipkSuccess:
-				cfg, err := hocon.ParseFile(confPath)
-				if err != nil {
-					t.Fatalf("%s: unexpected error: %v", fix.name, err)
-				}
-				if fix.wantResult != nil {
-					got := make(map[string]any)
-					if err := cfg.Unmarshal(&got); err != nil {
-						t.Fatalf("%s: Unmarshal: %v", fix.name, err)
-					}
-					wantJSON, _ := json.MarshalIndent(fix.wantResult, "", "  ")
-					gotJSON, _ := json.MarshalIndent(normalizeForJSON(got), "", "  ")
-					wantNorm, _ := json.MarshalIndent(normalizeForJSON(fix.wantResult), "", "  ")
-					if string(gotJSON) != string(wantNorm) {
-						t.Errorf("%s: result mismatch\ngot:\n%s\nwant:\n%s", fix.name, gotJSON, wantJSON)
-					}
-				}
+			wantJSON, _ := json.MarshalIndent(fix.wantResult, "", "  ")
+			gotJSON, _ := json.MarshalIndent(normalizeForJSON(got), "", "  ")
+			wantNorm, _ := json.MarshalIndent(normalizeForJSON(fix.wantResult), "", "  ")
+			if string(gotJSON) != string(wantNorm) {
+				t.Errorf("%s: result mismatch\ngot:\n%s\nwant:\n%s", fix.name, gotJSON, wantJSON)
 			}
-		})
+		}
 	}
 }

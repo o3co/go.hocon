@@ -23,13 +23,9 @@
 // or more layers (`a = 1` / include with `a = ${?U}` and `a = ${?V}`) are
 // o3co/xx.hocon#125 and not covered here.
 //
-// Fixtures: testdata/hocon/include-optional-prior/io01–io16 (with
-// `io<NN>-…-inner.conf` include targets; io07 nests a second one). Expected:
-// testdata/expected/include-optional-prior/<stem>-expected.json (all success).
-// Until the xx.hocon group reaches main, the expected dir is absent from a
-// `make testdata` fetch and the fixture test skips; the inline tests below
-// pin the behaviour regardless. Later rows of the group (io17+, the #67-window
-// acceptance rows) are not part of this pin and are left out of the run.
+// Fixtures: testdata/hocon/include-optional-prior/ (with `io<NN>-…-inner.conf`
+// include targets; io07 nests a second one), every row fetched. The inline
+// tests below pin the behaviour of io01–io16 as well.
 
 package hocon_test
 
@@ -37,20 +33,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	hocon "github.com/o3co/go.hocon"
 )
-
-const (
-	ioConfDir     = "testdata/hocon/include-optional-prior"
-	ioExpectedDir = "testdata/expected/include-optional-prior"
-)
-
-// ioLastPinned is the last fixture row this file pins (io01–io16).
-const ioLastPinned = 16
 
 // unsetGH115Env makes sure the fixtures' undefined optionals are undefined:
 // GH115_UNSET itself, and the names a relativized or dotted optional also
@@ -66,45 +53,28 @@ func unsetGH115Env(t *testing.T) {
 	}
 }
 
-// TestS13_11_IncludeOptionalPriorFixtures drives io01–io16. It copies those
-// rows (with their include targets and sidecars) to a temp dir first, so rows
-// a later `make testdata` brings in are not run against this pin.
+// TestS13_11_IncludeOptionalPriorFixtures drives every include-optional-prior
+// fixture. Rows go.hocon does not pass yet (the #67-window acceptance rows)
+// are typed gaps in ioKnownGaps.
 func TestS13_11_IncludeOptionalPriorFixtures(t *testing.T) {
-	unsetGH115Env(t)
-	if _, err := os.Stat(ioExpectedDir); os.IsNotExist(err) {
-		t.Skipf("include-optional-prior expected dir missing at %s; run `make testdata`", ioExpectedDir)
-	}
-	confDir, expectedDir := t.TempDir(), t.TempDir()
-	copyPinnedIORows(t, ioConfDir, confDir)
-	copyPinnedIORows(t, ioExpectedDir, expectedDir)
-	runSidecarFixtures(t, "include-optional-prior", confDir, expectedDir)
+	runFixtureGroup(t, fixtureGroup{
+		name:    "include-optional-prior",
+		prepare: func(t *testing.T, _ fixtureCase) { unsetGH115Env(t) },
+		gaps:    ioKnownGaps,
+	})
 }
 
-// copyPinnedIORows copies every file of rows io01..ioLastPinned from src to dst.
-func copyPinnedIORows(t *testing.T, src, dst string) {
-	t.Helper()
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		t.Fatalf("ReadDir(%s): %v", src, err)
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, "io") || len(name) < 4 {
-			continue
-		}
-		row, err := strconv.Atoi(name[2:4])
-		if err != nil || row < 1 || row > ioLastPinned {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(src, name))
-		if err != nil {
-			t.Fatalf("ReadFile(%s): %v", name, err)
-		}
-		if err := os.WriteFile(filepath.Join(dst, name), data, 0o600); err != nil {
-			t.Fatalf("WriteFile(%s): %v", name, err)
-		}
-	}
+// ioKnownGaps are the include-optional-prior rows go.hocon does not pass yet:
+// two #67-window acceptance rows, where go fails the resolve. io17's array
+// under an included object is hidden and never evaluated; io20's folded
+// self-ref survives an included `${?U} { … }` concat.
+var ioKnownGaps = map[string]knownGap{
+	"io17": {xx115WindowGap, []failureKind{failStepError}},
+	"io20": {xx115WindowGap, []failureKind{failStepError}},
 }
+
+const xx115WindowGap = "o3co/xx.hocon#115 (#67-window acceptance row): go fails the resolve " +
+	"where the window resolves — pending go window port (o3co/xx.hocon#67)"
 
 // TestIssue115_IncludedValueKeepsPrior carries each fixture inline with its
 // Lightbend 1.4.9 value: files maps a name to its content, "main.conf" is the

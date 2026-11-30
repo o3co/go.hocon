@@ -485,7 +485,7 @@ Conformance against the [Lightbend HOCON specification](https://github.com/light
 | --- | --- |
 | Spec total (incl. out-of-scope) | **92.4%** |
 | In-scope only | **100.0%** |
-| Lightbend `equiv01`–`equiv05` + `test01`–`test13` | passing (`TestLightbendEquiv` / `TestLightbendSuite`; three `*-expected.json` comparisons in `TestLightbendExpected` are excluded with documented reasons: `test01` is environment-dependent, `test02` and `test03` are known divergences from Lightbend 1.4.6) |
+| Lightbend `equiv01`–`equiv05` + `test01`–`test13` | passing (`TestLightbendEquiv` / `TestLightbendRootMirror`; two `*-expected.json` comparisons are excluded with documented reasons: `test01` is environment-dependent, and `test03` includes it and has known divergences from Lightbend 1.4.6) |
 | [hocon2](https://github.com/o3co/hocon2) conformance (JSON/YAML/TOML/Properties output) | passing |
 
 ## Format adapters

@@ -1,125 +1,71 @@
 TESTDATA_REPO  := o3co/xx.hocon
 TESTDATA_REF   := main
-EXPECTED_DIR   := testdata/expected
+
+# xx.hocon is the only source of the conformance fixtures: nothing below is
+# committed here, and `make testdata` replaces each directory whole.
+#   xx testdata/hocon/             -> testdata/hocon/
+#   xx expected/hocon/             -> testdata/expected/
+#   xx testdata/emitter-roundtrip/ -> testdata/emitter-roundtrip/
+#   xx testdata/format-ingestion/  -> adapters/testdata-format-ingestion/
+# Each entry is <xx source dir>:<local dir>. Inputs of go.hocon's own tests
+# live in testdata/local/, which is committed and never replaced.
+FETCHED := testdata/hocon:testdata/hocon \
+           expected/hocon:testdata/expected \
+           testdata/emitter-roundtrip:testdata/emitter-roundtrip \
+           testdata/format-ingestion:adapters/testdata-format-ingestion
 
 .PHONY: testdata test test-adapters test-all
 
-# The third clause below must name a FETCHED-ONLY (gitignored) fixture subdir.
-# testdata/hocon/ also holds git-tracked vendored fixtures, so a tracked dir's
-# mere existence is NOT evidence the fetched-only fixtures were downloaded —
-# after a fresh checkout it is present regardless. array-root is currently the
-# only fetched-only subdir; keep the sentinel on it (or another fetched-only
-# dir) so a restored expected/ cache can never skip the fixture download.
+# The commit is read with `git ls-remote` (no REST API rate limit), or taken
+# from `make testdata XX_HOCON_SHA=<commit>` (CI passes the commit its cache
+# key names), and that commit's archive is downloaded, so .xx-hocon-version
+# always names the content on disk. Nothing is replaced until the archive is
+# extracted and holds every source directory, and the version file is removed
+# first: a fetch stopped halfway fetches again next time.
+# Exported, so the recipe reads it from the environment as data rather than
+# having make paste it into the shell text.
+XX_HOCON_SHA ?=
+export XX_HOCON_SHA
+
 testdata:
-	@if [ -f .xx-hocon-version ] && [ -d "$(EXPECTED_DIR)" ] && [ -d testdata/hocon/array-root ] && [ -d testdata/emitter-roundtrip ]; then \
-	  remote_sha=$$(curl -sf "https://api.github.com/repos/$(TESTDATA_REPO)/commits/$(TESTDATA_REF)" | grep '"sha"' | head -1 | cut -d'"' -f4) && \
-	  local_sha=$$(cat .xx-hocon-version) && \
-	  if [ "$$remote_sha" = "$$local_sha" ]; then \
-	    echo "Expected JSON up to date ($$local_sha)"; exit 0; \
-	  fi; \
+	@set -e; \
+	remote_sha="$$XX_HOCON_SHA"; source="XX_HOCON_SHA"; \
+	if [ -z "$$remote_sha" ]; then \
+	  source="git ls-remote of $(TESTDATA_REPO) $(TESTDATA_REF)"; \
+	  remote_sha=$$(git ls-remote "https://github.com/$(TESTDATA_REPO).git" "refs/heads/$(TESTDATA_REF)" | cut -f1); \
 	fi; \
-	tmpdir="$$(mktemp -d)" && \
-	trap 'rm -rf "$$tmpdir"' EXIT INT TERM && \
-	rm -rf "$(EXPECTED_DIR)" && \
-	mkdir -p "$(EXPECTED_DIR)" && \
-	curl -sfL "https://github.com/$(TESTDATA_REPO)/archive/$(TESTDATA_REF).tar.gz" -o "$$tmpdir/archive.tar.gz" && \
-	tar xzf "$$tmpdir/archive.tar.gz" -C "$$tmpdir" --strip-components=1 && \
-	cp -R "$$tmpdir/expected/hocon/." "$(EXPECTED_DIR)/" && \
-	if [ -d "$$tmpdir/testdata/hocon/subst-tokenize" ]; then \
-	  mkdir -p testdata/hocon/subst-tokenize && \
-	  cp "$$tmpdir/testdata/hocon/subst-tokenize/"*.conf testdata/hocon/subst-tokenize/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/env-var-list" ]; then \
-	  mkdir -p testdata/hocon/env-var-list && \
-	  cp "$$tmpdir/testdata/hocon/env-var-list/"* testdata/hocon/env-var-list/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/concat-errors" ]; then \
-	  mkdir -p testdata/hocon/concat-errors && \
-	  cp "$$tmpdir/testdata/hocon/concat-errors/"*.conf testdata/hocon/concat-errors/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/units-default" ]; then \
-	  mkdir -p testdata/hocon/units-default && \
-	  cp "$$tmpdir/testdata/hocon/units-default/"*.conf testdata/hocon/units-default/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/include-reservation" ]; then \
-	  mkdir -p testdata/hocon/include-reservation && \
-	  cp "$$tmpdir/testdata/hocon/include-reservation/"*.conf testdata/hocon/include-reservation/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/empty-file" ]; then \
-	  mkdir -p testdata/hocon/empty-file && \
-	  cp "$$tmpdir/testdata/hocon/empty-file/"* testdata/hocon/empty-file/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/byte-single-letter" ]; then \
-	  mkdir -p testdata/hocon/byte-single-letter && \
-	  cp "$$tmpdir/testdata/hocon/byte-single-letter/"*.conf testdata/hocon/byte-single-letter/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/properties-conflict" ]; then \
-	  mkdir -p testdata/hocon/properties-conflict && \
-	  cp "$$tmpdir/testdata/hocon/properties-conflict/"* testdata/hocon/properties-conflict/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/properties-syntax" ]; then \
-	  mkdir -p testdata/hocon/properties-syntax && \
-	  cp "$$tmpdir/testdata/hocon/properties-syntax/"* testdata/hocon/properties-syntax/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/format-ingestion" ]; then \
-	  rm -rf adapters/testdata-format-ingestion && \
-	  cp -R "$$tmpdir/testdata/format-ingestion" adapters/testdata-format-ingestion; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/emitter-roundtrip" ]; then \
-	  rm -rf testdata/emitter-roundtrip && \
-	  cp -R "$$tmpdir/testdata/emitter-roundtrip" testdata/emitter-roundtrip; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/unquoted-starts" ]; then \
-	  mkdir -p testdata/hocon/unquoted-starts && \
-	  cp "$$tmpdir/testdata/hocon/unquoted-starts/"*.conf testdata/hocon/unquoted-starts/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/unquoted-parens" ]; then \
-	  mkdir -p testdata/hocon/unquoted-parens && \
-	  cp "$$tmpdir/testdata/hocon/unquoted-parens/"*.conf testdata/hocon/unquoted-parens/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/deferred-resolution" ]; then \
-	  mkdir -p testdata/hocon/deferred-resolution && \
-	  cp "$$tmpdir/testdata/hocon/deferred-resolution/"*.yaml testdata/hocon/deferred-resolution/ 2>/dev/null || true; \
-	  cp "$$tmpdir/testdata/hocon/deferred-resolution/README.md" testdata/hocon/deferred-resolution/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/key-hyphen-position" ]; then \
-	  mkdir -p testdata/hocon/key-hyphen-position && \
-	  cp "$$tmpdir/testdata/hocon/key-hyphen-position/"*.conf testdata/hocon/key-hyphen-position/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/path-expr-whitespace" ]; then \
-	  mkdir -p testdata/hocon/path-expr-whitespace && \
-	  cp "$$tmpdir/testdata/hocon/path-expr-whitespace/"*.conf testdata/hocon/path-expr-whitespace/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/self-ref-lookback" ]; then \
-	  mkdir -p testdata/hocon/self-ref-lookback && \
-	  cp "$$tmpdir/testdata/hocon/self-ref-lookback/"*.conf testdata/hocon/self-ref-lookback/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/array-root" ]; then \
-	  mkdir -p testdata/hocon/array-root && \
-	  cp "$$tmpdir/testdata/hocon/array-root/"*.conf testdata/hocon/array-root/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/include-optional-prior" ]; then \
-	  mkdir -p testdata/hocon/include-optional-prior && \
-	  cp "$$tmpdir/testdata/hocon/include-optional-prior/"*.conf testdata/hocon/include-optional-prior/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/path-empty-segment" ]; then \
-	  mkdir -p testdata/hocon/path-empty-segment && \
-	  cp "$$tmpdir/testdata/hocon/path-empty-segment/"*.conf testdata/hocon/path-empty-segment/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/unquoted-forbidden" ]; then \
-	  mkdir -p testdata/hocon/unquoted-forbidden && \
-	  cp "$$tmpdir/testdata/hocon/unquoted-forbidden/"*.conf testdata/hocon/unquoted-forbidden/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/quoted-control" ]; then \
-	  mkdir -p testdata/hocon/quoted-control && \
-	  cp "$$tmpdir/testdata/hocon/quoted-control/"*.conf testdata/hocon/quoted-control/ 2>/dev/null || true; \
-	fi && \
-	if [ -d "$$tmpdir/testdata/hocon/optional-cycle-repeat" ]; then \
-	  mkdir -p testdata/hocon/optional-cycle-repeat && \
-	  cp "$$tmpdir/testdata/hocon/optional-cycle-repeat/"*.conf testdata/hocon/optional-cycle-repeat/ 2>/dev/null || true; \
-	fi && \
-	curl -sf "https://api.github.com/repos/$(TESTDATA_REPO)/commits/$(TESTDATA_REF)" | grep '"sha"' | head -1 | cut -d'"' -f4 > .xx-hocon-version && \
-	echo "Done. Fetched $$(cat .xx-hocon-version)"
+	case "$$remote_sha" in \
+	  *[!0-9a-f]*|"") echo "$$source gave '$$remote_sha', not a commit sha" >&2; exit 1 ;; \
+	esac; \
+	[ $${#remote_sha} -eq 40 ] || { echo "$$source gave '$$remote_sha', not a full commit sha" >&2; exit 1; }; \
+	present=1; \
+	for pair in $(FETCHED); do [ -d "$${pair#*:}" ] || present=0; done; \
+	if [ $$present = 1 ] && [ -f .xx-hocon-version ] && [ "$$(cat .xx-hocon-version)" = "$$remote_sha" ]; then \
+	  echo "Test data up to date ($$remote_sha)"; exit 0; \
+	fi; \
+	tmpdir="$$(mktemp -d)"; \
+	trap 'rm -rf "$$tmpdir"' EXIT; \
+	trap 'exit 1' INT TERM; \
+	curl -sSfL "https://github.com/$(TESTDATA_REPO)/archive/$$remote_sha.tar.gz" -o "$$tmpdir/archive.tar.gz"; \
+	tar xzf "$$tmpdir/archive.tar.gz" -C "$$tmpdir" --strip-components=1; \
+	for pair in $(FETCHED); do \
+	  src="$${pair%%:*}"; dst="$${pair#*:}"; \
+	  case "$$dst" in \
+	    testdata/local|testdata/local/*) echo "refusing to replace $$dst" >&2; exit 1 ;; \
+	    testdata/?*|adapters/testdata-?*) ;; \
+	    *) echo "refusing to replace $$dst" >&2; exit 1 ;; \
+	  esac; \
+	  [ -d "$$tmpdir/$$src" ] || { echo "$(TESTDATA_REPO) has no $$src" >&2; exit 1; }; \
+	done; \
+	rm -f .xx-hocon-version; \
+	for pair in $(FETCHED); do \
+	  src="$${pair%%:*}"; dst="$${pair#*:}"; \
+	  rm -rf "./$$dst"; \
+	  mkdir -p "$$dst"; \
+	  cp -R "$$tmpdir/$$src/." "$$dst/"; \
+	done; \
+	echo "$$remote_sha" > .xx-hocon-version; \
+	echo "Done. Fetched $$remote_sha"
 
 test:
 	go test ./... -count=1
