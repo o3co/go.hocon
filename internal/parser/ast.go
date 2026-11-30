@@ -103,6 +103,10 @@ type ScalarNode struct {
 	// detecting a single-space Raw) lets the parser preserve the literal
 	// whitespace run per S10.5 (go.hocon#132) without losing separator identity.
 	Separator bool
+	// Quoted is true for a string written quoted (single- or triple-quoted):
+	// only an unquoted whitespace string after a list or an object is dropped
+	// by a concatenation (resolution-model §1.3 rule 3).
+	Quoted bool
 }
 
 func (n *ScalarNode) node() {}

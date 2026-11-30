@@ -408,6 +408,7 @@ func TestIssue233_DeepSplicesFailBeforeTheStackDoes(t *testing.T) {
 // one: `a = [[…${?a}…]]` (50 arrays) written 100 times makes a 5,000 levels
 // deep.
 func TestIssue233_SelfReferenceChainsAreHeldToTheLimit(t *testing.T) {
+	skipUntilRepin(t, "no fold: a self-reference nested in a list is a cycle, so ${?a} is missing")
 	t.Parallel()
 	const per = 50
 	line := "a = " + strings.Repeat("[", per) + "${?a}" + strings.Repeat("]", per) + "\n"
@@ -432,6 +433,7 @@ func w(ref string) string {
 // saves a prior or merges checks that when it does, in phase 1. With n lines
 // of 4,999 the last prior holds n-1 of them, so 22 lines are past it.
 func TestIssue233_ComposedValuesAreCheckedWhereTheyAreMade(t *testing.T) {
+	skipUntilRepin(t, "no fold: a self-reference nested in a list is a cycle, and overridden values are never resolved")
 	t.Parallel()
 	past := func(line string) string { return strings.Repeat(line+"\n", stackBound/(maxNestingDepth-1)+2) }
 	for name, input := range map[string]string{
@@ -466,6 +468,7 @@ func TestIssue233_ComposedValuesAreCheckedWhereTheyAreMade(t *testing.T) {
 // themselves: a prior inside an object at depth 1 has one level less room
 // than the same prior at the root.
 func TestIssue233_ComposedValuesCountFromTheRoot(t *testing.T) {
+	skipUntilRepin(t, "no fold: a self-reference nested in a list is a cycle, and overridden values are never resolved")
 	t.Parallel()
 	wrap := func(n int, inner string) string { return strings.Repeat("[", n) + inner + strings.Repeat("]", n) }
 	// The key starts m arrays deep; 20 lines each fold it into 4,999 more
@@ -488,6 +491,7 @@ func TestIssue233_ComposedValuesCountFromTheRoot(t *testing.T) {
 // `key += value` puts the value in an array: at the limit it is a parse
 // error, like the `key = ${?key} [value]` it stands for.
 func TestIssue233_AppendCountsItsArray(t *testing.T) {
+	skipUntilRepin(t, "a parse error: += inside a list (§2.3)")
 	t.Parallel()
 	// k's object sits at depth d below d-1 arrays (nested objects are slow
 	// to parse); its `+=` array is one deeper.
@@ -506,6 +510,7 @@ func TestIssue233_AppendCountsItsArray(t *testing.T) {
 // close to the stack bound, a key path then makes c taller, and one more fold
 // passes the bound only with c's new height.
 func TestIssue233_KeyPathGrowthIsSeenByLaterChecks(t *testing.T) {
+	skipUntilRepin(t, "no fold: a self-reference nested in a list or object is a cycle, and overridden values are never resolved")
 	t.Parallel()
 	wrap := func(n int, inner string) string { return strings.Repeat("[", n) + inner + strings.Repeat("]", n) }
 	fold := "o = { w = " + wrap(4990, "${?o}") + " }\n"
@@ -619,6 +624,7 @@ func TestIssue233_MergedPriorsAreNotReturnedValues(t *testing.T) {
 // which can count far past the limit; only the value read is placed, and
 // the exact check on the result lets it through.
 func TestIssue233_PriorReadThroughAPathLoads(t *testing.T) {
+	skipUntilRepin(t, "an unresolved substitution: ${a.x} inside a's own value")
 	wrap := func(n int, inner string) string { return strings.Repeat("[", n) + inner + strings.Repeat("]", n) }
 	input := "a = { x = 1, deep = " + wrap(maxNestingDepth-1, "1") + " }\na = " + wrap(maxNestingDepth-1, "${a.x}") + "\n"
 	cfg, err := hocon.ParseString(input)

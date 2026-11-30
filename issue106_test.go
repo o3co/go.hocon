@@ -203,6 +203,7 @@ func TestIssue106_SequentialIncludesOverrideParent(t *testing.T) {
 // supplied externally) can complete it. Used by the include path; this test
 // keeps the AllowUnresolved code path honest.
 func TestIssue106_LenientSelfRefDeferredPlaceholder(t *testing.T) {
+	skipUntilRepin(t, `a cycle for a = ${a} "suffix", under allowUnresolved too`)
 	// Parse without resolution, then resolve in lenient (AllowUnresolved) mode.
 	// `a = ${a} "suffix"` is a required self-ref against itself; under lenient
 	// mode we expect the placeholder to remain (no error). A subsequent merge

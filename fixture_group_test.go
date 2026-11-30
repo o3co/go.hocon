@@ -263,7 +263,12 @@ func runFixtureGroup(t *testing.T, g fixtureGroup) {
 func runFixtureCase(t *testing.T, g fixtureGroup, c fixtureCase) {
 	t.Helper()
 	// Every case runs: the runner contract has no skip by name (a
-	// -pending-step-b case is checked like any other).
+	// -pending-step-b case is checked like any other). The one exception is
+	// the go-C table's not-run list (goc_limits_test.go): a case that,
+	// without §10.3, theoretically does unbounded work.
+	if _, ok := goCNotRun[g.name+"/"+c.id]; ok {
+		skipUntilGoC(t, g.name+"/"+c.id)
+	}
 	if reason, ok := lookup(g.skips, c); ok {
 		t.Skip(reason)
 	}

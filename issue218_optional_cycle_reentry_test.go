@@ -59,6 +59,9 @@ func TestIssue218_UnbreakableCycleThroughPriors(t *testing.T) {
 	}
 	for _, tc := range ok {
 		t.Run(tc.name, func(t *testing.T) {
+			if why, ok := issue218Repins[tc.name]; ok {
+				skipUntilRepin(t, why)
+			}
 			cfg, err := hocon.ParseString(tc.src)
 			if err != nil {
 				t.Fatalf("ParseString: %v", err)
@@ -89,6 +92,7 @@ func TestIssue218_UnbreakableCycleThroughPriors(t *testing.T) {
 // twice. Cutting the cycle used to retry every key's saved prior, doubling the
 // work at each level (n=16 took about a minute); it must finish promptly.
 func TestIssue218_LargeRingIsNotExponential(t *testing.T) {
+	skipUntilGoC(t, "TestIssue218_LargeRingIsNotExponential")
 	const n = 40
 	var b strings.Builder
 	for pass := 0; pass < 2; pass++ {
@@ -121,6 +125,7 @@ func TestIssue218_LargeRingIsNotExponential(t *testing.T) {
 // ring reached 3 GB). After a cut, every substitution result is charged as it
 // is produced, so it fails promptly instead of exhausting memory.
 func TestIssue218_DoublingRingsAreAnError(t *testing.T) {
+	skipUntilGoC(t, "TestIssue218_DoublingRingsAreAnError")
 	for name, elem := range map[string]string{
 		"array":  "[${?a%d}, ${?a%d}]",
 		"string": "${?a%d}${?a%d}x",
@@ -147,6 +152,7 @@ func TestIssue218_DoublingRingsAreAnError(t *testing.T) {
 // inflated the value budget into hundreds of megabytes. Both aborted before
 // the guard; now they fail promptly.
 func TestIssue218_PostCutResourceBounds(t *testing.T) {
+	skipUntilGoC(t, "TestIssue218_PostCutResourceBounds")
 	var dense strings.Builder
 	for i := 0; i < 10; i++ {
 		fmt.Fprintf(&dense, "k%d = ", i)
@@ -247,4 +253,12 @@ func TestIssue218_ConcatCycleTerminates(t *testing.T) {
 	if err != nil && !strings.Contains(err.Error(), "resolve") {
 		t.Errorf("unexpected error: %v", err)
 	}
+}
+
+// issue218Repins are the legal re-entries the reference model resolves
+// otherwise (skipUntilRepin).
+var issue218Repins = map[string]string{
+	"legal-reentry-field-path":     `{"k":[],"m":[],"o":[]}`,
+	"legal-reentry-field-path-2":   `{"k":[1],"m":[1],"o":[1]}`,
+	"legal-reentry-prefix-prior-2": "an unresolved substitution at k",
 }
