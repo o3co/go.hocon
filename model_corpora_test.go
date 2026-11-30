@@ -700,9 +700,10 @@ type corpusFamilyGap struct {
 	notRun  bool
 }
 
-// corpusFailingDigest is a digest of the family's failing records, each
-// written "name: kinds", sorted.
-func corpusFailingDigest(recs []corpusRecord, results [][]corpusFailure) string {
+// corpusFailingLines are the family's failing records, each written
+// "name: kinds", sorted: what corpusFailingDigest pins, and what a digest
+// mismatch lists so the change can be read against the previous list.
+func corpusFailingLines(recs []corpusRecord, results [][]corpusFailure) []string {
 	var lines []string
 	for i, r := range recs {
 		if len(results[i]) > 0 {
@@ -710,7 +711,12 @@ func corpusFailingDigest(recs []corpusRecord, results [][]corpusFailure) string 
 		}
 	}
 	sort.Strings(lines)
-	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return lines
+}
+
+// corpusFailingDigest is a digest of corpusFailingLines.
+func corpusFailingDigest(recs []corpusRecord, results [][]corpusFailure) string {
+	sum := sha256.Sum256([]byte(strings.Join(corpusFailingLines(recs, results), "\n")))
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -724,8 +730,9 @@ var corpusRecordGaps = map[string]knownGap{}
 // family but dup-per-level has records go.hocon does not resolve as the
 // reference model does, and every failure is of the window go.hocon has not
 // ported yet (the stacks it keeps, its getters on a kept result, its cycle
-// and undefined-substitution outcomes, its concatenation joins). Records:
-// how many fail of the family; kinds: every kind they fail with.
+// and undefined-substitution outcomes, its concatenation joins). Each entry:
+// every kind the family's failing records fail with, how many fail, and the
+// digest of which fail with which kinds (corpusFailingDigest).
 var corpusFamilyGaps = map[string]corpusFamilyGap{
 	"concat-join-set/armed":             {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, "", true},
 	"concat-join-set/duplicate":         {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, "", true},
@@ -939,7 +946,8 @@ func corpusFamilyProblems(family string, fgap *corpusFamilyGap, recordGaps map[s
 		}
 	}
 	if d := corpusFailingDigest(gapped, gappedResults); d != fgap.digest {
-		out = append(out, fmt.Sprintf("%s: the failing records changed (digest %s, now %s, %d records): a record started or stopped failing, or fails with other kinds — update the entry (%s)", family, fgap.digest, d, failing, fgap.reason))
+		out = append(out, fmt.Sprintf("%s: the failing records changed (digest %s, now %s, %d records): a record started or stopped failing, or fails with other kinds — update the entry (%s); they are now:\n%s",
+			family, fgap.digest, d, failing, fgap.reason, strings.Join(corpusFailingLines(gapped, gappedResults), "\n")))
 	}
 	var closed []string
 	for k := range listed {
@@ -1045,7 +1053,7 @@ func TestModelCorporaGuards(t *testing.T) {
 		t.Errorf("a panic: failures =%s", showFailures(fs))
 	}
 
-	// A family gap: the count of failing records, and every listed kind, are pinned.
+	// A family gap: the failing records (count and digest) and every listed kind are pinned.
 	two := []corpusRecord{{name: "f_0001"}, {name: "f_0002"}}
 	failed := [][]corpusFailure{{{failJSON, "d"}}, nil}
 	fg := &corpusFamilyGap{knownGap: knownGap{"synthetic", []failureKind{failJSON}}, failing: 1, digest: corpusFailingDigest(two, failed)}
