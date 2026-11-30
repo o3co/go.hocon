@@ -293,7 +293,8 @@ func runFixtureCase(t *testing.T, g fixtureGroup, c fixtureCase) {
 		if isGap {
 			failure, skip := gapVerdict(c.stem, gap, rec)
 			if failure == "" {
-				failure = pinVerdict(c.stem, corpusGapPins[g.name][c.id], rec)
+				pin, _ := lookup(corpusGapPins[g.name], c)
+				failure = pinVerdict(c.stem, pin, rec)
 			}
 			if failure != "" {
 				t.Fatal(failure)

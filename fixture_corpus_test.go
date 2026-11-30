@@ -395,8 +395,9 @@ var corpusGapPins = map[string]map[string]string{
 }
 
 // xx134ParseError is go.hocon's error on the valid surrogate-pair escape of
-// rv148 and rv149 (xx.hocon#134).
-const xx134ParseError = "at line 4, col 5: invalid unicode escape: surrogate codepoint"
+// rv148 and rv149 (xx.hocon#134), up to the end of the error: the " (" is the
+// start of the runner's own note after it.
+const xx134ParseError = "at line 4, col 5: invalid unicode escape: surrogate codepoint ("
 
 const xx134Gap = "o3co/xx.hocon#134: go.hocon rejects a valid \\uXXXX surrogate-pair escape in a quoted " +
 	"string (ParseError \"invalid unicode escape: surrogate codepoint\") before resolution starts, so the " +

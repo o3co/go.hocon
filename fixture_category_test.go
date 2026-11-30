@@ -60,8 +60,9 @@ var scenarioCategories = map[string]bool{
 	"ParseError": true, "ResolveError": true, "CycleError": true, "NotResolved": true, "TypeError": true, "ResolutionLimit": true,
 }
 
-// arrayAtRoot ends the message of an array-root document (S3.5), Lightbend's
-// WrongType at the file root.
+// arrayAtRoot is in the message of an array-root document (S3.5), Lightbend's
+// WrongType at the file root; the message has a position before it and the
+// spec reference after it.
 const arrayAtRoot = "document has type array rather than object at file root"
 
 // categoryOf is the category of an error a parse, a resolve or a step of a
@@ -76,9 +77,6 @@ func categoryOf(err error) fixtureCategory {
 	case errors.Is(err, hocon.ErrNotResolved):
 		return catNotResolved
 	case errors.As(err, &pe):
-		if strings.HasPrefix(pe.Message, "cannot concatenate ") {
-			return catType
-		}
 		return catParse
 	case errors.As(err, &re):
 		m := re.Message
@@ -97,7 +95,7 @@ func categoryOf(err error) fixtureCategory {
 		}
 	case errors.As(err, &ce):
 		switch {
-		case strings.HasSuffix(ce.Message, arrayAtRoot):
+		case strings.Contains(ce.Message, arrayAtRoot):
 			return catType
 		case strings.HasPrefix(ce.Message, "expected "):
 			// A getter (an extract step's GetConfig): the value is there, of
@@ -108,36 +106,56 @@ func categoryOf(err error) fixtureCategory {
 	return catNone
 }
 
-// The mapping, on go.hocon's error values: each category, and errors that
-// match none (a missing key, an unknown resolve message).
+// The mapping, on the errors go.hocon returns (built ones only for the
+// resolution bounds, which need a large input to reach): each category, and
+// errors that match none.
 func TestFixtureCategory(t *testing.T) {
-	notResolved, err := hocon.ParseStringWithOptions("a = ${m}", hocon.DefaultParseOptions().WithResolveSubstitutions(false))
-	if err != nil {
-		t.Fatal(err)
+	noEnv := hocon.DefaultResolveOptions().WithUseSystemEnvironment(false)
+	resolveErr := func(src string) error {
+		t.Helper()
+		cfg, err := hocon.ParseStringWithOptions(src, hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+		if err != nil {
+			t.Fatalf("%q: %v", src, err)
+		}
+		_, err = cfg.Resolve(noEnv)
+		return err
 	}
-	_, notResolvedErr := notResolved.GetStringE("a")
+	parseErr := func(src string) error {
+		t.Helper()
+		_, err := hocon.ParseString(src)
+		return err
+	}
+	getErr := func(src, path string) error {
+		t.Helper()
+		cfg, err := hocon.ParseStringWithOptions(src, hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+		if err != nil {
+			t.Fatalf("%q: %v", src, err)
+		}
+		_, err = cfg.GetConfigE(path)
+		return err
+	}
 	for _, tc := range []struct {
+		name string
 		err  error
 		want fixtureCategory
 	}{
-		{nil, catNone},
-		{&hocon.ParseError{Message: "unexpected token"}, catParse},
-		{&hocon.ParseError{Message: "cannot concatenate a list and an object"}, catType},
-		{&hocon.ResolveError{Message: "unresolved substitution"}, catResolve},
-		{&hocon.ResolveError{Message: "unresolved self-referential substitution"}, catResolve},
-		{&hocon.ResolveError{Message: "circular reference detected"}, catCycle},
-		{&hocon.ResolveError{Message: "cannot concatenate a list and a string"}, catType},
-		{&hocon.ResolveError{Message: "substitution cycle too complex to resolve"}, catResolutionLimit},
-		{&hocon.ResolveError{Message: "resolved value too large: x"}, catResolutionLimit},
-		{&hocon.ResolveError{Message: "nesting too deep: x"}, catNone},
-		{&hocon.ResolveError{Message: "circular reference detected, or a cycle"}, catNone},
-		{&hocon.ConfigError{Message: "x.conf: " + arrayAtRoot}, catType},
-		{&hocon.ConfigError{Message: "expected object, got *resolver.ScalarVal"}, catType},
-		{&hocon.ConfigError{Message: "key not found"}, catNone},
-		{notResolvedErr, catNotResolved},
+		{"no error", nil, catNone},
+		{"syntax", parseErr("a = {"), catParse},
+		{"undefined", resolveErr("a = ${missing}"), catResolve},
+		{"self-reference, no prior", resolveErr("a = ${a}"), catResolve},
+		{"cycle", resolveErr("a = ${b}\nb = ${a}"), catCycle},
+		{"concatenation of kinds", resolveErr("a = [1]\nb = ${a} x"), catType},
+		{"array at file root", parseErr("[1, 2]"), catType},
+		{"getter, another type", getErr("a = 1", "a"), catType},
+		{"getter, missing key", getErr("a = 1", "b"), catNone},
+		{"getter, unresolved", getErr("a = ${m}", "a"), catNotResolved},
+		{"bound: cycle", &hocon.ResolveError{Message: "substitution cycle too complex to resolve"}, catResolutionLimit},
+		{"bound: value", &hocon.ResolveError{Message: "resolved value too large: x"}, catResolutionLimit},
+		{"nesting depth (not a §10.3 limit)", &hocon.ResolveError{Message: "nesting too deep: x"}, catNone},
+		{"a variant of a pinned message", &hocon.ResolveError{Message: "circular reference detected, or a cycle"}, catNone},
 	} {
 		if got := categoryOf(tc.err); got != tc.want {
-			t.Errorf("categoryOf(%v) = %q, want %q", tc.err, got.scenarioName(), tc.want.scenarioName())
+			t.Errorf("%s: categoryOf(%v) = %q, want %q", tc.name, tc.err, got.scenarioName(), tc.want.scenarioName())
 		}
 	}
 	if catParse.scenarioName() != "ParseError" || catParse.corporaName() != "parse" || catCycle.corporaName() != "CycleError" {

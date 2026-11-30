@@ -124,7 +124,7 @@ var drKnownGaps = map[string]knownGap{
 // another error fails the run instead of passing as the same gap. Every pin
 // belongs to a drKnownGaps entry (TestDeferredResolutionGapEntries).
 var drGapPins = map[string]string{
-	"dr06": `resolve error at path "a": unresolved self-referential substitution`,
+	"dr06": `error category = "ResolveError" (*hocon.ResolveError resolve error at path "a": unresolved self-referential substitution)`,
 }
 
 const selfRefCycleGap = "resolution-model §6.2 (E23-am3, o3co/xx.hocon#67 window): a self-reference with " +
@@ -547,12 +547,17 @@ func drFixtureFaults(t scenarioT, id string, sc yamlscenario.Scenario, expectedD
 		t.Errorf("scenario %s: %v", id, err)
 		return nil, false
 	}
+	if sc.Expect.IsResolved != nil && !*sc.Expect.IsResolved {
+		// No tree is compared (checkTree), and Lightbend's render of an
+		// unresolved config is not JSON (fixture-conventions, "Generator
+		// behaviour"); a YAML json here is refused above.
+		return nil, ok
+	}
 	tree, broken := drExpectedTree(t, id, sc, lightbend)
 	if broken {
 		return nil, false
 	}
-	unresolvedStated := sc.Expect.IsResolved != nil && !*sc.Expect.IsResolved
-	if tree == nil && !unresolvedStated && !sc.LightbendSkip {
+	if tree == nil && !sc.LightbendSkip {
 		resolved, err := lightbendIsResolved(expectedDir, yamlPath)
 		switch {
 		case err != nil:
@@ -979,7 +984,7 @@ func wrongType(err error) bool {
 	}
 	var ce *hocon.ConfigError
 	if errors.As(err, &ce) {
-		return strings.HasPrefix(ce.Message, "expected ")
+		return categoryOf(err) == catType // the shared mapping
 	}
 	return strings.Contains(err.Error(), "hocon: expected ")
 }

@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	hocon "github.com/o3co/go.hocon"
 )
 
 // syntheticGroup writes files (name → content) into a fixture directory and
@@ -317,6 +319,14 @@ func TestFixtureGroupExpectation(t *testing.T) {
 		want := map[string]string{"zz01": "not a limit error: ", "zz02": "error expected: "}[c.id]
 		if len(rec.failures) != 1 || !strings.HasPrefix(rec.failures[0], want) {
 			t.Errorf("%s: failures = %v, want one %q failure", c.id, rec.failures, want)
+		}
+		// A resolution-limit error passes an o3co-limit case.
+		lg := g
+		lg.load = func(fixtureCase) (*hocon.Config, error) {
+			return nil, &hocon.ResolveError{Message: "substitution cycle too complex to resolve"}
+		}
+		if rec := recordRun(t, nil, func(st scenarioT) { checkSidecar(st, lg, c, errorSidecar, c.sidecar(".error"), "o3co-limit") }); len(rec.failures) != 0 {
+			t.Errorf("%s with a limit error: failures = %v", c.id, rec.failures)
 		}
 		// Without the o3co-limit kind, any error passes.
 		rec = recordRun(t, nil, func(st scenarioT) { checkSidecar(st, g, c, errorSidecar, c.sidecar(".error"), "o3co-J1") })
