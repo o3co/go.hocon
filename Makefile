@@ -16,13 +16,18 @@ FETCHED := testdata/hocon:testdata/hocon \
 
 .PHONY: testdata test test-adapters test-all
 
-# The commit is read with `git ls-remote` (no REST API rate limit) and that
-# commit's archive is downloaded, so .xx-hocon-version always names the
-# content on disk. The version file is removed before any directory is
-# replaced: a fetch stopped halfway fetches again next time.
+# The commit is read with `git ls-remote` (no REST API rate limit), or taken
+# from XX_SHA (CI passes the commit its cache key names), and that commit's
+# archive is downloaded, so .xx-hocon-version always names the content on
+# disk. Nothing is replaced until the archive is extracted and holds every
+# source directory, and the version file is removed first: a fetch stopped
+# halfway fetches again next time.
+XX_SHA ?=
+
 testdata:
 	@set -e; \
-	remote_sha=$$(git ls-remote "https://github.com/$(TESTDATA_REPO).git" "refs/heads/$(TESTDATA_REF)" | cut -f1); \
+	remote_sha="$(XX_SHA)"; \
+	[ -n "$$remote_sha" ] || remote_sha=$$(git ls-remote "https://github.com/$(TESTDATA_REPO).git" "refs/heads/$(TESTDATA_REF)" | cut -f1); \
 	[ -n "$$remote_sha" ] || { echo "cannot read the $(TESTDATA_REPO) $(TESTDATA_REF) commit" >&2; exit 1; }; \
 	present=1; \
 	for pair in $(FETCHED); do [ -d "$${pair#*:}" ] || present=0; done; \
@@ -30,10 +35,10 @@ testdata:
 	  echo "Test data up to date ($$remote_sha)"; exit 0; \
 	fi; \
 	tmpdir="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmpdir"' EXIT INT TERM; \
-	curl -sfL "https://github.com/$(TESTDATA_REPO)/archive/$$remote_sha.tar.gz" -o "$$tmpdir/archive.tar.gz"; \
+	trap 'rm -rf "$$tmpdir"' EXIT; \
+	trap 'exit 1' INT TERM; \
+	curl -sSfL "https://github.com/$(TESTDATA_REPO)/archive/$$remote_sha.tar.gz" -o "$$tmpdir/archive.tar.gz"; \
 	tar xzf "$$tmpdir/archive.tar.gz" -C "$$tmpdir" --strip-components=1; \
-	rm -f .xx-hocon-version; \
 	for pair in $(FETCHED); do \
 	  src="$${pair%%:*}"; dst="$${pair#*:}"; \
 	  case "$$dst" in \
@@ -42,6 +47,10 @@ testdata:
 	    *) echo "refusing to replace $$dst" >&2; exit 1 ;; \
 	  esac; \
 	  [ -d "$$tmpdir/$$src" ] || { echo "$(TESTDATA_REPO) has no $$src" >&2; exit 1; }; \
+	done; \
+	rm -f .xx-hocon-version; \
+	for pair in $(FETCHED); do \
+	  src="$${pair%%:*}"; dst="$${pair#*:}"; \
 	  rm -rf "./$$dst"; \
 	  mkdir -p "$$dst"; \
 	  cp -R "$$tmpdir/$$src/." "$$dst/"; \
