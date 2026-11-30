@@ -15,8 +15,10 @@ package hocon_test
 // gapRecorder (recordRun), then gapVerdict holds the gap only while the
 // fixture fails with exactly the gap's kinds: a gap that passes, fails with
 // another kind, or fails for a reason of no kind fails the run. The
-// deferred-resolution runner uses every kind; the sidecar runner
-// (runFixtureGroup) uses failJSON, failErrorExpected and failStepError.
+// deferred-resolution runner uses every kind up to failDoubleDecode; the sidecar
+// runner (runFixtureGroup) uses failJSON, failErrorExpected and failStepError;
+// the model-corpora runner (model_corpora_test.go) adds the kept form, its
+// weight and the time budget.
 
 import (
 	"errors"
@@ -43,6 +45,9 @@ const (
 	failDoubleGetter                     // the double getter (GetFloat64E): another value, or another error
 	failIntDecode                        // the typed decode into int64 (UnmarshalPath): another value, or another error
 	failDoubleDecode                     // the typed decode into float64 (UnmarshalPath): another value, or another error
+	failKeptForm                         // model corpora: the allowUnresolved kept form differs
+	failKeptWeight                       // model corpora: its written-out weight differs
+	failTimeout                          // model corpora: a mode ran past its time budget
 )
 
 // sidecarGapKinds are the outcomes a sidecar check can fail with.
@@ -50,7 +55,7 @@ var sidecarGapKinds = []failureKind{failErrorExpected, failStepError, failJSON}
 
 func (k failureKind) String() string {
 	return [...]string{"other", "JSON", "error expected", "isResolved", "getter", "step error", "error category",
-		"int getter", "double getter", "int decode", "double decode"}[k]
+		"int getter", "double getter", "int decode", "double decode", "kept form", "kept weight", "time budget"}[k]
 }
 
 // knownGap is a fixture go.hocon does not pass yet, and the failure kinds
