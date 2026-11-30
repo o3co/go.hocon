@@ -8,43 +8,36 @@
 
 package hocon_test
 
-// go.hocon's errors in the vocabulary of xx.hocon's fixtures: the error
-// categories of the deferred-resolution scenarios (errorCategory), of the
-// model corpora (category) and of the resolution-model limit cases, which are
-// one list (xx.hocon docs/resolution-model.md §0). Every fixture runner maps a
-// go.hocon error here, at the boundary, and compares the category exactly.
-//
-// go.hocon raises an undefined substitution, a cycle, a concatenation of
-// mismatched kinds (Lightbend's WrongType) and its own resolution bounds all
-// as a ResolveError, told apart by the message; an error that matches none of
-// them is catNone, which equals no expected category.
+// go.hocon's errors in the vocabulary of xx.hocon's fixtures, for the fixture
+// runners: internal/errcategory, the one mapping that the runners and the
+// differential adapter cmd/hocon-json share (xx.hocon docs/resolution-model.md
+// §0). The runners compare the category exactly.
 
 import (
-	"errors"
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
 
 	hocon "github.com/o3co/go.hocon"
+	"github.com/o3co/go.hocon/internal/errcategory"
 )
 
 // fixtureCategory is an error category of the fixtures.
-type fixtureCategory int
+type fixtureCategory errcategory.Category
 
 const (
-	catNone            fixtureCategory = iota // matches no category
-	catParse                                  // a syntax error (Lightbend ConfigException.Parse)
-	catResolve                                // an undefined required substitution (UnresolvedSubstitution)
-	catCycle                                  // a substitution cycle
-	catNotResolved                            // a value read or used while unresolved (NotResolved)
-	catType                                   // a value of the wrong type (WrongType)
-	catResolutionLimit                        // a resolution limit (resolution-model §10.3)
+	catNone            = fixtureCategory(errcategory.None)
+	catParse           = fixtureCategory(errcategory.Parse)
+	catResolve         = fixtureCategory(errcategory.Resolve)
+	catCycle           = fixtureCategory(errcategory.Cycle)
+	catNotResolved     = fixtureCategory(errcategory.NotResolved)
+	catType            = fixtureCategory(errcategory.Type)
+	catResolutionLimit = fixtureCategory(errcategory.ResolutionLimit)
 )
 
-// scenarioName is the category's name in a deferred-resolution scenario's
-// errorCategory, "" for catNone.
-func (c fixtureCategory) scenarioName() string {
-	return [...]string{"", "ParseError", "ResolveError", "CycleError", "NotResolved", "TypeError", "ResolutionLimit"}[c]
-}
+// scenarioName is the category's name in a sidecar's Category line and a
+// deferred-resolution scenario's errorCategory, "" for catNone.
+func (c fixtureCategory) scenarioName() string { return errcategory.Category(c).Name() }
 
 // corporaName is the category's name in a model-corpora record, "" for
 // catNone.
@@ -60,50 +53,23 @@ var scenarioCategories = map[string]bool{
 	"ParseError": true, "ResolveError": true, "CycleError": true, "NotResolved": true, "TypeError": true, "ResolutionLimit": true,
 }
 
-// arrayAtRoot is in the message of an array-root document (S3.5), Lightbend's
-// WrongType at the file root; the message has a position before it and the
-// spec reference after it.
-const arrayAtRoot = "document has type array rather than object at file root"
-
 // categoryOf is the category of an error a parse, a resolve or a step of a
 // scenario returns.
-func categoryOf(err error) fixtureCategory {
-	var pe *hocon.ParseError
-	var re *hocon.ResolveError
-	var ce *hocon.ConfigError
-	switch {
-	case err == nil:
-		return catNone
-	case errors.Is(err, hocon.ErrNotResolved):
-		return catNotResolved
-	case errors.As(err, &pe):
-		return catParse
-	case errors.As(err, &re):
-		m := re.Message
-		switch {
-		case m == "unresolved substitution", m == "unresolved self-referential substitution":
-			// a self-reference with no prior value is undefined, not a cycle
-			return catResolve
-		case m == "circular reference detected":
-			return catCycle
-		case strings.HasPrefix(m, "cannot concatenate "):
-			return catType
-		case m == "substitution cycle too complex to resolve", strings.HasPrefix(m, "resolved value too large: "):
-			// go.hocon's own bounds on a resolve: its resolution-limit class,
-			// though they do not fire where the model's §10.3 limits do.
-			return catResolutionLimit
-		}
-	case errors.As(err, &ce):
-		switch {
-		case strings.Contains(ce.Message, arrayAtRoot):
-			return catType
-		case strings.HasPrefix(ce.Message, "expected "):
-			// A getter (an extract step's GetConfig): the value is there, of
-			// another type. A missing key (Lightbend's Missing) is none.
-			return catType
-		}
+func categoryOf(err error) fixtureCategory { return fixtureCategory(errcategory.Of(err)) }
+
+// includingBad writes a document that includes a file with a syntax error and
+// returns its path: the include's own parser error reaches the caller.
+func includingBad(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bad.conf"), []byte("a = {"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	return catNone
+	main := filepath.Join(dir, "main.conf")
+	if err := os.WriteFile(main, []byte(`include "bad.conf"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return main
 }
 
 // The mapping, on the errors go.hocon returns (built ones only for the
@@ -123,6 +89,11 @@ func TestFixtureCategory(t *testing.T) {
 	parseErr := func(src string) error {
 		t.Helper()
 		_, err := hocon.ParseString(src)
+		return err
+	}
+	fileErr := func(path string) error {
+		t.Helper()
+		_, err := hocon.ParseFile(path)
 		return err
 	}
 	getErr := func(src, path string) error {
@@ -153,6 +124,14 @@ func TestFixtureCategory(t *testing.T) {
 		{"bound: value", &hocon.ResolveError{Message: "resolved value too large: x"}, catResolutionLimit},
 		{"nesting depth (not a §10.3 limit)", &hocon.ResolveError{Message: "nesting too deep: x"}, catNone},
 		{"a variant of a pinned message", &hocon.ResolveError{Message: "circular reference detected, or a cycle"}, catNone},
+		// load-time failures: the parse-error category (resolution-model §0)
+		{"missing required include", parseErr(`include required("nope-xx153.conf")`), catParse},
+		{"circular include", &hocon.ResolveError{Message: "circular include: /a.conf"}, catParse},
+		{"unreadable include", &hocon.ResolveError{Message: "cannot read include file: x"}, catParse},
+		{"included array root", &hocon.ResolveError{Message: "included file has array at file root — x"}, catType},
+		{"missing top-level file", fileErr("/nonexistent/xx153.conf"), catParse},
+		{"syntax error in an included file", fileErr(includingBad(t)), catParse},
+		{"package not in the registry", parseErr(`include package("xx153.example/none", "a.conf")`), catParse},
 	} {
 		if got := categoryOf(tc.err); got != tc.want {
 			t.Errorf("%s: categoryOf(%v) = %q, want %q", tc.name, tc.err, got.scenarioName(), tc.want.scenarioName())

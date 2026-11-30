@@ -173,10 +173,41 @@ func TestFixtureInventory(t *testing.T) {
 			t.Errorf("corpusGapsAwaitingXX[%s] lists %v, whose case is on disk now (the PR merged): remove them", g, published)
 		}
 	}
+	// The gaps of dedicated runners: a group with a dedicated runner, each key
+	// a case on disk (a typo or a removed case would otherwise skip forever as
+	// "not yet published").
+	for g, gaps := range dedicatedRunnerGaps {
+		if _, ok := dedicatedGroups[g]; !ok {
+			t.Errorf("dedicatedRunnerGaps lists %s, which has no dedicated runner", g)
+			continue
+		}
+		plan, err := planFixtureGroup(fixtureGroup{name: g, gaps: gaps})
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if len(plan.unpublished) > 0 {
+			t.Errorf("dedicatedRunnerGaps[%s] lists %v, which name no case on disk: remove them", g, plan.unpublished)
+		}
+	}
+	// A category gap is typed by the categories wanted and given
+	// (fixture-conventions "Semantics for conformance test runners"): each
+	// failErrorCategory gap has its pin.
+	for _, table := range []map[string]map[string]knownGap{corpusGaps, dedicatedRunnerGaps} {
+		for g, gaps := range table {
+			for k, gap := range gaps {
+				if slices.Contains(gap.kinds, failErrorCategory) && corpusGapPins[g][k] == "" {
+					t.Errorf("%s/%s: a failErrorCategory gap needs its pin in corpusGapPins (want X, got \"Y\")", g, k)
+				}
+			}
+		}
+	}
 	for g, pins := range corpusGapPins {
 		for k := range pins {
-			if _, ok := corpusGaps[g][k]; !ok {
-				t.Errorf("corpusGapPins[%s] pins %s, which corpusGaps does not list: remove the pin", g, k)
+			_, corpus := corpusGaps[g][k]
+			_, dedicated := dedicatedRunnerGaps[g][k]
+			if !corpus && !dedicated {
+				t.Errorf("corpusGapPins[%s] pins %s, which neither corpusGaps nor dedicatedRunnerGaps lists: remove the pin", g, k)
 			}
 		}
 	}
@@ -238,8 +269,10 @@ func TestXXCorpusFixtures(t *testing.T) {
 // corpusGaps are the corpus cases go.hocon does not pass yet, by group. All
 // are in the resolver-window groups go has not ported (o3co/xx.hocon#67):
 // the table is the port's checklist. The kind is the case's one outcome:
-// failErrorExpected (an .error case that loads), failStepError (a JSON case
-// that fails to load) or failJSON (it loads, to another value).
+// failErrorExpected (an .error case that loads), failErrorCategory (it fails
+// with another category; pinned to the pair in corpusGapPins), failNotLimit
+// (an o3co-limit case that fails with another error), failStepError (a JSON
+// case that fails to load) or failJSON (it loads, to another value).
 var corpusGaps = map[string]map[string]knownGap{
 	"resolution-model": { // 101
 		"rv001": {xx67WindowGap, []failureKind{failStepError}},
@@ -345,15 +378,31 @@ var corpusGaps = map[string]map[string]knownGap{
 		"rv167": {xx67WindowGap, []failureKind{failStepError}},
 		"rv168": {xx67WindowGap, []failureKind{failStepError}},
 		"rv169": {xx67WindowGap, []failureKind{failErrorExpected}},
+		// o3co/xx.hocon#153: fails, with another category than the fixture's (pinned in corpusGapPins)
+		"rv011": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv021": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv055": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv061": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv062": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv066": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv067": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv120": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv079": {selfRefCycleGap, []failureKind{failErrorCategory}},
+		"rv080": {selfRefCycleGap, []failureKind{failErrorCategory}},
+		"rv090": {selfRefCycleGap, []failureKind{failErrorCategory}},
+		"rv094": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv161": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
+		"rv165": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
 	},
 	"resolve-memo": { // 2
 		"rm01": {xx125WindowGap, []failureKind{failStepError}},
 		"rm03": {xx125WindowGap, []failureKind{failStepError}},
 	},
-	"stack-override": { // 3
+	"stack-override": { // 4
 		"so01": {xx125WindowGap, []failureKind{failStepError}},
 		"so03": {xx125WindowGap, []failureKind{failStepError}},
 		"so04": {xx125WindowGap, []failureKind{failStepError}},
+		"so02": {xx153CycleCategoryGap, []failureKind{failErrorCategory}},
 	},
 	"subst-removed-target": { // 23
 		"rq01": {xx123Gap, []failureKind{failErrorExpected}},
@@ -391,6 +440,41 @@ var corpusGapPins = map[string]map[string]string{
 	"resolution-model": {
 		"rv148": xx134ParseError,
 		"rv149": xx134ParseError,
+		"rv011": pinCycleAsResolve,
+		"rv021": pinCycleAsResolve,
+		"rv055": pinCycleAsResolve,
+		"rv061": pinCycleAsResolve,
+		"rv062": pinCycleAsResolve,
+		"rv066": pinCycleAsResolve,
+		"rv067": pinCycleAsResolve,
+		"rv120": pinCycleAsResolve,
+		"rv079": pinCycleAsResolve,
+		"rv080": pinCycleAsResolve,
+		"rv090": pinCycleAsResolve,
+		"rv094": pinResolveAsCycle,
+		"rv161": pinResolveAsCycle,
+		"rv165": pinResolveAsCycle,
+	},
+	"stack-override": {
+		"so02": pinCycleAsResolve,
+	},
+	"self-ref-lookback": {
+		"sr05": pinCycleAsResolve,
+	},
+}
+
+// The two category differences of the o3co/xx.hocon#153 gaps, as checkSidecar
+// reports them: a cycle reported as an undefined substitution, and the reverse.
+const (
+	pinCycleAsResolve = `want CycleError, got "ResolveError"`
+	pinResolveAsCycle = `want ResolveError, got "CycleError"`
+)
+
+// dedicatedRunnerGaps are the known gaps of the groups with a dedicated runner
+// that passes them to runFixtureGroup, by group; corpusGapPins may pin them.
+var dedicatedRunnerGaps = map[string]map[string]knownGap{
+	"self-ref-lookback": {
+		"sr05": {selfRefCycleGap, []failureKind{failErrorCategory}},
 	},
 }
 
@@ -403,6 +487,10 @@ const xx134Gap = "o3co/xx.hocon#134: go.hocon rejects a valid \\uXXXX surrogate-
 	"string (ParseError \"invalid unicode escape: surrogate codepoint\") before resolution starts, so the " +
 	"o3co-limit case rv149 fails with that instead of its resolution-limit error, and rv148 does not load — " +
 	"a parser fix, not the window port"
+
+const xx153CycleCategoryGap = "o3co/xx.hocon#153 (resolution-model §0, §6): the case fails, but go.hocon's " +
+	"resolver reports a cycle as an unresolved substitution or an unresolved substitution as a cycle " +
+	"(circular reference detected) — pending go window port (o3co/xx.hocon#67)"
 
 const xx67WindowGap = "resolution-model (o3co/xx.hocon#67, #125–#128 window): merge stacks, " +
 	"look-back views, restricted lookup, memo and the interim cycle rule — pending go window port"

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — `cmd/hocon-json` reports the error category ([o3co/xx.hocon#153](https://github.com/o3co/xx.hocon/issues/153))
+
+- The differential adapter's `{"__error__": …}` record gains `"category"`: the error category of
+  xx.hocon's resolution-model §0 (`CycleError`, `ResolveError`, `TypeError`, `NotResolved`,
+  `ResolutionLimit`, `ParseError`), or `null` when the error has none. The library is unchanged.
+
 ### Fixed — deep nesting ended the process ([#233](https://github.com/o3co/go.hocon/issues/233))
 
 - **A value nested more than 5,000 levels deep fails with an error instead
