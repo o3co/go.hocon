@@ -361,25 +361,25 @@ func TestDeferredResolutionTreeComparison(t *testing.T) {
 		json       string // the YAML json, "" for none
 		isResolved *bool
 		lightbend  string // the Lightbend file, "" for none
-		want       string // "" (no failure), "JSON" (a JSON failure), or a fault no gap absorbs
+		want       string // "" (no failure), "mismatch" or "unresolved" (a JSON failure), or a fault no gap absorbs
 	}{
 		{"only the Lightbend file, matching", resolved, "", nil, `{"a": "1.0"}`, ""},
-		{"only the Lightbend file, differing", resolved, "", nil, `{"a": "2.0"}`, "JSON"},
+		{"only the Lightbend file, differing", resolved, "", nil, `{"a": "2.0"}`, "mismatch"},
 		{"only the YAML json, matching", resolved, `{"a": "1.0"}`, nil, "", ""},
-		{"only the YAML json, differing", resolved, `{"a": "2.0"}`, nil, "", "JSON"},
+		{"only the YAML json, differing", resolved, `{"a": "2.0"}`, nil, "", "mismatch"},
 		{"both, equal as values", resolved, `{"a":"1.0"}`, nil, "{\n  \"a\" : \"1.0\"\n}\n", ""},
 		{"both, different", resolved, `{"a": "1.0"}`, nil, `{"a": "1"}`, "the YAML json differ (an xx.hocon fixture problem)"},
 		{"neither, resolved", resolved, "", nil, "", "nothing checks its tree"},
 		{"neither, unresolved", unresolved, "", nil, "", ""},
 		{"wants unresolved, no tree", unresolved, "", &isFalse, "", ""},
 		{"wants unresolved, a Lightbend file", unresolved, "", &isFalse, `{"a": "x"}`, ""},
-		{"unresolved, a Lightbend file", unresolved, "", nil, `{"a": "x"}`, "JSON"},
-		{"unresolved, a Lightbend file and isResolved: true", unresolved, "", &isTrue, `{"a": "x"}`, "JSON"},
+		{"unresolved, a Lightbend file", unresolved, "", nil, `{"a": "x"}`, "unresolved"},
+		{"unresolved, a Lightbend file and isResolved: true", unresolved, "", &isTrue, `{"a": "x"}`, "unresolved"},
 		{"invalid Lightbend file", resolved, "", nil, `{"a":`, "Lightbend's expected JSON is not valid JSON"},
 		// The comparison keeps JSON types and key presence: the number string
 		// "1.0" is not the number 1.0, and null is not a missing key.
-		{"Lightbend file with a number for the string", numberString, "", nil, `{"a": 1.5}`, "JSON"},
-		{"Lightbend file with null for another key", resolved, "", nil, `{"b": null}`, "JSON"},
+		{"Lightbend file with a number for the string", numberString, "", nil, `{"a": 1.5}`, "mismatch"},
+		{"Lightbend file with null for another key", resolved, "", nil, `{"b": null}`, "mismatch"},
 		{"both, a string and a number", resolved, `{"a": "1"}`, nil, `{"a": 1}`, "the YAML json differ (an xx.hocon fixture problem)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -396,9 +396,10 @@ func TestDeferredResolutionTreeComparison(t *testing.T) {
 				if len(rec.failures) > 0 || len(rec.mismatches) > 0 {
 					t.Fatalf("want no failure: failures = %v, JSON = %v", rec.failures, rec.mismatches)
 				}
-			case "JSON":
-				if len(rec.failures) > 0 || len(rec.mismatches) != 1 {
-					t.Fatalf("want one JSON failure: failures = %v, JSON = %v", rec.failures, rec.mismatches)
+			case "mismatch", "unresolved":
+				text := map[string]string{"mismatch": "JSON mismatch", "unresolved": "the config is unresolved"}[tc.want]
+				if len(rec.failures) > 0 || len(rec.mismatches) != 1 || !strings.Contains(rec.mismatches[0], text) {
+					t.Fatalf("want one JSON failure (%s): failures = %v, JSON = %v", text, rec.failures, rec.mismatches)
 				}
 			default:
 				if failure, _ := gapVerdict("zz09", gap, rec); !strings.Contains(failure, tc.want) || !strings.Contains(failure, "failed for another reason") {

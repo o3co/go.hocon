@@ -287,11 +287,7 @@ func runScenario(t scenarioT, id, yamlPath string) {
 
 	switch sc.Expect.Outcome {
 	case "success":
-		lightbend, err := readLightbendJSON(drExpectedDir, yamlPath)
-		if err != nil {
-			t.Fatalf("scenario %s: %v", id, err)
-		}
-		validateSuccess(t, id, sc, artefacts, finalName, stepErrors, lightbend)
+		validateSuccess(t, id, sc, artefacts, finalName, stepErrors, yamlPath)
 	case "error":
 		validateError(t, id, sc, stepErrors)
 	default:
@@ -497,9 +493,10 @@ func rejectInapplicableExpect(t scenarioT, id string, sc yamlscenario.Scenario) 
 	}
 }
 
-// validateSuccess checks a success scenario's result; lightbend is the text of
-// its Lightbend -expected.json, or nil when xx.hocon generated none.
-func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts map[string]*hocon.Config, finalName string, stepErrors []error, lightbend []byte) {
+// validateSuccess checks a success scenario's result: its getters, then its
+// tree against the expected one (checkTree), whose Lightbend -expected.json
+// sits next to yamlPath's stem in drExpectedDir.
+func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts map[string]*hocon.Config, finalName string, stepErrors []error, yamlPath string) {
 	t.Helper()
 	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
 	rejectInapplicableExpect(t, id, sc)
@@ -518,10 +515,16 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 	if sc.Expect.IsResolved != nil && cfg.IsResolved() != *sc.Expect.IsResolved {
 		reportFailure(t, failIsResolved, "scenario %s: isResolved = %v, want %v", id, cfg.IsResolved(), *sc.Expect.IsResolved)
 	}
-	checkTree(t, id, sc, cfg, lightbend)
+	// The getters first, as ts.hocon does, so a gap's getters are checked
+	// whatever the tree comparison finds.
 	for _, g := range sc.Expect.Getter {
 		runGetter(t, id, cfg, g)
 	}
+	lightbend, err := readLightbendJSON(drExpectedDir, yamlPath)
+	if err != nil {
+		t.Fatalf("scenario %s: %v", id, err)
+	}
+	checkTree(t, id, sc, cfg, lightbend)
 }
 
 func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors []error) {
