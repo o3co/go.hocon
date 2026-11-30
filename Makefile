@@ -22,16 +22,22 @@ FETCHED := testdata/hocon:testdata/hocon \
 # always names the content on disk. Nothing is replaced until the archive is
 # extracted and holds every source directory, and the version file is removed
 # first: a fetch stopped halfway fetches again next time.
+# Exported, so the recipe reads it from the environment as data rather than
+# having make paste it into the shell text.
 XX_HOCON_SHA ?=
+export XX_HOCON_SHA
 
 testdata:
 	@set -e; \
-	remote_sha="$(XX_HOCON_SHA)"; \
-	[ -n "$$remote_sha" ] || remote_sha=$$(git ls-remote "https://github.com/$(TESTDATA_REPO).git" "refs/heads/$(TESTDATA_REF)" | cut -f1); \
+	remote_sha="$$XX_HOCON_SHA"; source="XX_HOCON_SHA"; \
+	if [ -z "$$remote_sha" ]; then \
+	  source="git ls-remote of $(TESTDATA_REPO) $(TESTDATA_REF)"; \
+	  remote_sha=$$(git ls-remote "https://github.com/$(TESTDATA_REPO).git" "refs/heads/$(TESTDATA_REF)" | cut -f1); \
+	fi; \
 	case "$$remote_sha" in \
-	  *[!0-9a-f]*|"") echo "cannot read the $(TESTDATA_REPO) $(TESTDATA_REF) commit (got '$$remote_sha')" >&2; exit 1 ;; \
+	  *[!0-9a-f]*|"") echo "$$source gave '$$remote_sha', not a commit sha" >&2; exit 1 ;; \
 	esac; \
-	[ $${#remote_sha} -eq 40 ] || { echo "'$$remote_sha' is not a full commit sha" >&2; exit 1; }; \
+	[ $${#remote_sha} -eq 40 ] || { echo "$$source gave '$$remote_sha', not a full commit sha" >&2; exit 1; }; \
 	present=1; \
 	for pair in $(FETCHED); do [ -d "$${pair#*:}" ] || present=0; done; \
 	if [ $$present = 1 ] && [ -f .xx-hocon-version ] && [ "$$(cat .xx-hocon-version)" = "$$remote_sha" ]; then \
