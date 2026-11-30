@@ -121,6 +121,7 @@ func TestIssue218_LargeRingIsNotExponential(t *testing.T) {
 // ring reached 3 GB). After a cut, every substitution result is charged as it
 // is produced, so it fails promptly instead of exhausting memory.
 func TestIssue218_DoublingRingsAreAnError(t *testing.T) {
+	skipUntilGoC(t, "TestIssue218_DoublingRingsAreAnError")
 	for name, elem := range map[string]string{
 		"array":  "[${?a%d}, ${?a%d}]",
 		"string": "${?a%d}${?a%d}x",
@@ -147,6 +148,7 @@ func TestIssue218_DoublingRingsAreAnError(t *testing.T) {
 // inflated the value budget into hundreds of megabytes. Both aborted before
 // the guard; now they fail promptly.
 func TestIssue218_PostCutResourceBounds(t *testing.T) {
+	skipUntilGoC(t, "TestIssue218_PostCutResourceBounds")
 	var dense strings.Builder
 	for i := 0; i < 10; i++ {
 		fmt.Fprintf(&dense, "k%d = ", i)

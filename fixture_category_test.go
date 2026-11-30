@@ -60,6 +60,10 @@ var scenarioCategories = map[string]bool{
 	"ParseError": true, "ResolveError": true, "CycleError": true, "NotResolved": true, "TypeError": true, "ResolutionLimit": true,
 }
 
+// resolutionLimitText is what §10.3's ResolutionLimit error message must
+// contain (resolution-model §10.3 "The error").
+const resolutionLimitText = "resolution limit exceeded after a cycle break"
+
 // arrayAtRoot is in the message of an array-root document (S3.5), Lightbend's
 // WrongType at the file root; the message has a position before it and the
 // spec reference after it.
@@ -88,6 +92,9 @@ func categoryOf(err error) fixtureCategory {
 			return catCycle
 		case strings.HasPrefix(m, "cannot concatenate "):
 			return catType
+		case strings.Contains(m, resolutionLimitText):
+			// §10.3: the message must contain this text (go-C).
+			return catResolutionLimit
 		case m == "substitution cycle too complex to resolve", strings.HasPrefix(m, "resolved value too large: "):
 			// go.hocon's own bounds on a resolve: its resolution-limit class,
 			// though they do not fire where the model's §10.3 limits do.
@@ -151,6 +158,7 @@ func TestFixtureCategory(t *testing.T) {
 		{"getter, unresolved", getErr("a = ${m}", "a"), catNotResolved},
 		{"bound: cycle", &hocon.ResolveError{Message: "substitution cycle too complex to resolve"}, catResolutionLimit},
 		{"bound: value", &hocon.ResolveError{Message: "resolved value too large: x"}, catResolutionLimit},
+		{"§10.3", &hocon.ResolveError{Message: "x: " + resolutionLimitText + ": more than 100000 lookups"}, catResolutionLimit},
 		{"nesting depth (not a §10.3 limit)", &hocon.ResolveError{Message: "nesting too deep: x"}, catNone},
 		{"a variant of a pinned message", &hocon.ResolveError{Message: "circular reference detected, or a cycle"}, catNone},
 	} {

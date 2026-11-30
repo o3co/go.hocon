@@ -323,10 +323,10 @@ var corpusGaps = map[string]map[string]knownGap{
 		"rv137": {xx67WindowGap, []failureKind{failJSON}},
 		"rv138": {xx67WindowGap, []failureKind{failJSON}},
 		"rv141": {xx67WindowGap, []failureKind{failJSON}},
-		"rv142": {xx67WindowGap, []failureKind{failErrorExpected}},
+		"rv142": {goCLimitsGap, []failureKind{failErrorExpected}},
 		"rv145": {xx67WindowGap, []failureKind{failJSON}},
 		"rv146": {xx67WindowGap, []failureKind{failJSON}},
-		"rv147": {xx67WindowGap, []failureKind{failErrorExpected}},
+		"rv147": {goCLimitsGap, []failureKind{failErrorExpected}},
 		// rv148 and rv149 fail at parse, before resolution starts (xx.hocon#134),
 		// not for a window reason; pinned to that error (corpusGapPins).
 		"rv148": {xx134Gap, []failureKind{failStepError}},
