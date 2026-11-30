@@ -408,37 +408,9 @@ func corpusShardRecords(set, dir, shard string) ([]corpusRecord, error) {
 // ── go.hocon at the boundary ──────────────────────────────────────────
 
 // corpusCategory is a go.hocon error as a corpora category, or "" when it is
-// none of them. go.hocon raises an undefined substitution, a cycle, a
-// concatenation of mismatched kinds (Lightbend's WrongType) and its own
-// resolution bounds all as a ResolveError, told apart by the message.
+// none of them (the shared mapping, fixture_category_test.go).
 func corpusCategory(err error) string {
-	var pe *hocon.ParseError
-	var re *hocon.ResolveError
-	switch {
-	case errors.Is(err, hocon.ErrNotResolved):
-		return "NotResolved"
-	case errors.As(err, &pe):
-		if strings.HasPrefix(pe.Message, "cannot concatenate ") {
-			return "TypeError"
-		}
-		return "parse"
-	case errors.As(err, &re):
-		m := re.Message
-		switch {
-		case m == "unresolved substitution", m == "unresolved self-referential substitution":
-			// a self-reference with no prior value is undefined, not a cycle
-			return "ResolveError"
-		case m == "circular reference detected":
-			return "CycleError"
-		case strings.HasPrefix(m, "cannot concatenate "):
-			return "TypeError"
-		case m == "substitution cycle too complex to resolve", strings.HasPrefix(m, "resolved value too large: "):
-			// go.hocon's own bounds on a resolve: its resolution-limit class,
-			// though they do not fire where the model's §10.3 limits do.
-			return "ResolutionLimit"
-		}
-	}
-	return ""
+	return categoryOf(err).corporaName()
 }
 
 // corpusScalar is a scalar as JSON writes it: a number as an int64 or a

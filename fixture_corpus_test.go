@@ -173,6 +173,13 @@ func TestFixtureInventory(t *testing.T) {
 			t.Errorf("corpusGapsAwaitingXX[%s] lists %v, whose case is on disk now (the PR merged): remove them", g, published)
 		}
 	}
+	for g, pins := range corpusGapPins {
+		for k := range pins {
+			if _, ok := corpusGaps[g][k]; !ok {
+				t.Errorf("corpusGapPins[%s] pins %s, which corpusGaps does not list: remove the pin", g, k)
+			}
+		}
+	}
 	for g, keys := range corpusGapsAwaitingXX {
 		for k := range keys {
 			if _, ok := corpusGaps[g][k]; !ok {
@@ -234,7 +241,7 @@ func TestXXCorpusFixtures(t *testing.T) {
 // failErrorExpected (an .error case that loads), failStepError (a JSON case
 // that fails to load) or failJSON (it loads, to another value).
 var corpusGaps = map[string]map[string]knownGap{
-	"resolution-model": { // 100
+	"resolution-model": { // 101
 		"rv001": {xx67WindowGap, []failureKind{failStepError}},
 		"rv002": {xx67WindowGap, []failureKind{failStepError}},
 		"rv003": {xx67WindowGap, []failureKind{failStepError}},
@@ -320,7 +327,10 @@ var corpusGaps = map[string]map[string]knownGap{
 		"rv145": {xx67WindowGap, []failureKind{failJSON}},
 		"rv146": {xx67WindowGap, []failureKind{failJSON}},
 		"rv147": {xx67WindowGap, []failureKind{failErrorExpected}},
-		"rv148": {xx67WindowGap, []failureKind{failStepError}},
+		// rv148 and rv149 fail at parse, before resolution starts (xx.hocon#134),
+		// not for a window reason; pinned to that error (corpusGapPins).
+		"rv148": {xx134Gap, []failureKind{failStepError}},
+		"rv149": {xx134Gap, []failureKind{failNotLimit}},
 		"rv150": {xx67WindowGap, []failureKind{failJSON}},
 		"rv151": {xx67WindowGap, []failureKind{failJSON}},
 		"rv153": {xx67WindowGap, []failureKind{failJSON}},
@@ -371,6 +381,27 @@ var corpusGaps = map[string]map[string]knownGap{
 		"rq40": {xx123Gap, []failureKind{failErrorExpected}},
 	},
 }
+
+// corpusGapPins are the exact errors some corpus gaps hold with, by group and
+// case ID: the gap holds only while its failure reports this error (pinVerdict),
+// so a case that starts failing with another error fails the run instead of
+// passing as the same gap. Every pin belongs to a corpusGaps entry
+// (TestFixtureInventory).
+var corpusGapPins = map[string]map[string]string{
+	"resolution-model": {
+		"rv148": xx134ParseError,
+		"rv149": xx134ParseError,
+	},
+}
+
+// xx134ParseError is go.hocon's error on the valid surrogate-pair escape of
+// rv148 and rv149 (xx.hocon#134).
+const xx134ParseError = "at line 4, col 5: invalid unicode escape: surrogate codepoint"
+
+const xx134Gap = "o3co/xx.hocon#134: go.hocon rejects a valid \\uXXXX surrogate-pair escape in a quoted " +
+	"string (ParseError \"invalid unicode escape: surrogate codepoint\") before resolution starts, so the " +
+	"o3co-limit case rv149 fails with that instead of its resolution-limit error, and rv148 does not load — " +
+	"a parser fix, not the window port"
 
 const xx67WindowGap = "resolution-model (o3co/xx.hocon#67, #125–#128 window): merge stacks, " +
 	"look-back views, restricted lookup, memo and the interim cycle rule — pending go window port"

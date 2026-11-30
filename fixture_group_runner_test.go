@@ -66,10 +66,9 @@ func TestFixtureGroupPlan(t *testing.T) {
 // A broken fetch and a wrong entry each fail the plan.
 func TestFixtureGroupPlanErrors(t *testing.T) {
 	ok := map[string]string{
-		"zz01-a.conf": "a = 1", "zz01-a.x.conf": "a = 2", "zz02-inner.conf": "b = 1",
-		"zz03-x-pending-step-b.conf": "c = 1", "zz04-input.conf": "d = 1",
+		"zz01-a.conf": "a = 1", "zz01-a.x.conf": "a = 2", "zz02-inner.conf": "b = 1", "zz04-input.conf": "d = 1",
 	}
-	sidecars := map[string]string{"zz01-a-expected.json": `{"a":1}`, "zz03-x-pending-step-b-expected.json": `{"c":2}`}
+	sidecars := map[string]string{"zz01-a-expected.json": `{"a":1}`}
 	for _, tc := range []struct {
 		name   string
 		mutate func(g *fixtureGroup)
@@ -85,9 +84,6 @@ func TestFixtureGroupPlanErrors(t *testing.T) {
 			g.overrides = map[string]func(*testing.T, fixtureCase){"zz02": nil}
 		}, "[zz02] names no fixture"},
 		{"input names no file", func(g *fixtureGroup) { g.inputs = map[string]string{"zz08-gone": "x"} }, "input zz08-gone names no file"},
-		{"gap on a pending-step-b case", func(g *fixtureGroup) {
-			g.gaps = map[string]knownGap{"zz03": {"stand-in", []failureKind{failJSON}}}
-		}, "which the runner contract skips"},
 		{"gap on an include target", func(g *fixtureGroup) {
 			g.gaps = map[string]knownGap{"zz02-inner": {"stand-in", []failureKind{failJSON}}}
 		}, "on an input or include target"},
@@ -145,7 +141,7 @@ func TestFixtureGroupSidecarVerdicts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return recordRun(t, kinds, func(st scenarioT) { checkSidecar(st, g, c, kind, sidecar) })
+		return recordRun(t, kinds, func(st scenarioT) { checkSidecar(st, g, c, kind, sidecar, "") })
 	}
 
 	if rec := run("zz01", nil); len(rec.failures) > 0 {
@@ -202,8 +198,8 @@ func TestFixtureGroupUnsidecarred(t *testing.T) {
 }
 
 // A corpus gap awaiting an xx.hocon PR, keyed by the stem the PR publishes:
-// absent (the case still under its -pending-step-b name), it is not yet
-// published, which neither passes nor fails; present, it holds like any gap,
+// absent (the case not on disk yet), it is not yet published, which neither
+// passes nor fails; present, it holds like any gap,
 // and the awaiting entry is dead. Only a gap that awaits a PR may be
 // unpublished, and only an unpublished one may await a PR.
 func TestCorpusGapAwaitingXX(t *testing.T) {
@@ -211,8 +207,8 @@ func TestCorpusGapAwaitingXX(t *testing.T) {
 	awaiting := map[string]string{"zz03-x": "stand-in PR"}
 
 	t.Run("absent: not yet published", func(t *testing.T) {
-		g := syntheticGroup(t, map[string]string{"zz01-a.conf": "a = 1", "zz03-x-pending-step-b.conf": "c = 1"},
-			map[string]string{"zz01-a-expected.json": `{"a":1}`, "zz03-x-pending-step-b-expected.json": `{"c":2}`})
+		g := syntheticGroup(t, map[string]string{"zz01-a.conf": "a = 1"},
+			map[string]string{"zz01-a-expected.json": `{"a":1}`})
 		g.gaps = gaps
 		plan, err := planFixtureGroup(g)
 		if err != nil {
@@ -252,4 +248,80 @@ func TestCorpusGapAwaitingXX(t *testing.T) {
 		}
 		runFixtureGroup(t, g) // the gap holds: zz03-x fails with failJSON
 	})
+}
+
+// A -pending-step-b case is planned and run like any other: the runner
+// contract skips no case by name.
+func TestFixtureGroupPendingStepBRuns(t *testing.T) {
+	g := syntheticGroup(t, map[string]string{"zz03-x-pending-step-b.conf": "c = 1"},
+		map[string]string{"zz03-x-pending-step-b-expected.json": `{"c":2}`})
+	g.gaps = map[string]knownGap{"zz03": {"stand-in", []failureKind{failJSON}}}
+	plan, err := planFixtureGroup(g)
+	if err != nil {
+		t.Fatalf("a gap on a -pending-step-b case is an ordinary gap: %v", err)
+	}
+	if !slices.Equal(planStems(plan), []string{"zz03-x-pending-step-b"}) {
+		t.Fatalf("cases = %v", planStems(plan))
+	}
+	runFixtureGroup(t, g) // the gap holds: the case runs and fails with failJSON
+}
+
+// The .expectation.md sidecar: its kind must be one fixture-conventions
+// lists, a reference-model .error needs one, and an o3co-limit .error case
+// must fail with a resolution-limit error (failNotLimit otherwise).
+func TestFixtureGroupExpectation(t *testing.T) {
+	model := modelErrorClass + " (generate/reference-model, not Lightbend)\nMessage: x\n"
+	for _, tc := range []struct {
+		name        string
+		expectation string // "" for no sidecar
+		errorText   string // the .error
+		want        string // the kind, or the start of the error
+		wantErr     bool
+	}{
+		{"no sidecar, a Lightbend .error", "", "Exception class: com.typesafe.config.ConfigException$Parse\n", "", false},
+		{"no sidecar, a model .error", "", model, "was written by the reference model", true},
+		{"a kind", "# x\n\nkind: o3co-limit\nlightbend-1.4.10: none\n", model, "o3co-limit", false},
+		{"a misspelled kind", "kind: o3co-limt\n", model, `kind "o3co-limt" is not one of`, true},
+		{"no kind line", "# x\n", model, "has no kind: line", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"zz01-a.conf": "a = ${missing}"}
+			if tc.expectation != "" {
+				files["zz01-a.expectation.md"] = tc.expectation
+			}
+			g := syntheticGroup(t, files, map[string]string{"zz01-a.error": tc.errorText})
+			plan, err := planFixtureGroup(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := plan.cases[0]
+			kind, sidecar, err := findSidecar(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := caseExpectation(c, kind, sidecar)
+			if (err != nil) != tc.wantErr || err != nil && !strings.Contains(err.Error(), tc.want) || err == nil && got != tc.want {
+				t.Fatalf("kind = %q, err = %v; want %q (error: %v)", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+
+	g := syntheticGroup(t, map[string]string{"zz01-a.conf": "a = ${missing}", "zz02-b.conf": "a = 1"},
+		map[string]string{"zz01-a.error": model, "zz02-b.error": model})
+	plan, err := planFixtureGroup(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range plan.cases {
+		rec := recordRun(t, nil, func(st scenarioT) { checkSidecar(st, g, c, errorSidecar, c.sidecar(".error"), "o3co-limit") })
+		want := map[string]string{"zz01": "not a limit error: ", "zz02": "error expected: "}[c.id]
+		if len(rec.failures) != 1 || !strings.HasPrefix(rec.failures[0], want) {
+			t.Errorf("%s: failures = %v, want one %q failure", c.id, rec.failures, want)
+		}
+		// Without the o3co-limit kind, any error passes.
+		rec = recordRun(t, nil, func(st scenarioT) { checkSidecar(st, g, c, errorSidecar, c.sidecar(".error"), "o3co-J1") })
+		if c.id == "zz01" && len(rec.failures) != 0 {
+			t.Errorf("%s under another kind: failures = %v", c.id, rec.failures)
+		}
+	}
 }
