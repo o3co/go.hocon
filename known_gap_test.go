@@ -33,7 +33,7 @@ type failureKind int
 
 const (
 	failOther         failureKind = iota // a malformed scenario, a panic, a check without a kind: never expected
-	failJSON                             // the resolved tree differs from the expected one
+	failJSON                             // the expected tree is not produced: it differs, or the config is unresolved
 	failErrorExpected                    // the scenario expects an error and every step succeeded
 	failIsResolved                       // isResolved differs
 	failGetter                           // the string, object or list getter: its value differs, or its key is missing

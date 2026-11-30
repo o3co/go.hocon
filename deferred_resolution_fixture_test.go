@@ -470,10 +470,11 @@ func successOnlyKeys(e yamlscenario.Expect) []string {
 	return keys
 }
 
-// rejectOtherOutcomeKeys fails a scenario whose expect sets a key of the
-// other outcome: the runner would skip it, so it would pass unchecked
-// (go.hocon#245). The failure has kind "other", which no known gap can list.
-func rejectOtherOutcomeKeys(t scenarioT, id string, sc yamlscenario.Scenario) {
+// rejectInapplicableExpect fails a scenario whose expect cannot be checked:
+// a key of the other outcome, which the runner would skip, so it would pass
+// unchecked (go.hocon#245), or json with isResolved: false, which can never
+// pass. Each failure has kind "other", which no known gap can list.
+func rejectInapplicableExpect(t scenarioT, id string, sc yamlscenario.Scenario) {
 	t.Helper()
 	keys, other := errorOnlyKeys(sc.Expect), "error"
 	if sc.Expect.Outcome == "error" {
@@ -493,7 +494,7 @@ func rejectOtherOutcomeKeys(t scenarioT, id string, sc yamlscenario.Scenario) {
 func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts map[string]*hocon.Config, finalName string, stepErrors []error) {
 	t.Helper()
 	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
-	rejectOtherOutcomeKeys(t, id, sc)
+	rejectInapplicableExpect(t, id, sc)
 	for i, e := range stepErrors {
 		if e != nil {
 			if isRunnerError(e) {
@@ -540,7 +541,7 @@ func validateSuccess(t scenarioT, id string, sc yamlscenario.Scenario, artefacts
 func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors []error) {
 	t.Helper()
 	// Before any fatal: a gap of the fatal's kind would otherwise hide it.
-	rejectOtherOutcomeKeys(t, id, sc)
+	rejectInapplicableExpect(t, id, sc)
 	idx := -1
 	var firstErr error
 	for i, e := range stepErrors {
