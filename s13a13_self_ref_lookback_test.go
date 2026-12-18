@@ -30,7 +30,7 @@ import (
 // from final-tree resolution ({a:2}); sr18 pins the two-layer merge form
 // (S13a.12, xx.hocon#90).
 func TestS13a13_SelfRefLookback_Fixtures(t *testing.T) {
-	runFixtureGroup(t, fixtureGroup{name: "self-ref-lookback"})
+	runFixtureGroup(t, fixtureGroup{name: "self-ref-lookback", gaps: dedicatedRunnerGaps["self-ref-lookback"]})
 }
 
 // TestS13a13_NestedPriorDoesNotCollideWithTopLevel is a regression test for the
