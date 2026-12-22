@@ -1401,3 +1401,23 @@ func TestParseBytes_MultiByteWS(t *testing.T) {
 		})
 	}
 }
+
+// A surrogate-pair escape in an include name names the decoded file
+// (o3co/xx.hocon#134).
+func TestIncludeNameWithSurrogatePairEscape(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "\U0001F600.conf"), []byte("x = 1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainFile := filepath.Join(dir, "main.conf")
+	if err := os.WriteFile(mainFile, []byte(`include required("\uD83D\uDE00.conf")`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := hocon.ParseFile(mainFile)
+	if err != nil {
+		t.Fatalf("ParseFile: %v", err)
+	}
+	if got := cfg.GetInt("x"); got != 1 {
+		t.Errorf("x = %d, want 1", got)
+	}
+}
