@@ -456,7 +456,7 @@ Apple M4 Pro 上で `go test -bench`（Go 組み込みのベンチマーク）�
 | `FromMap` / `Empty` | ✅（v1.4.0 から） | ⚠️（型付きの `Object{…}.ToConfig()`。`map[string]any` は不可） |
 | 最低 Go バージョン（`go.mod`） | 1.23 | 1.17 |
 
-gurkankaymak/hocon v1.5.0 はオブジェクトのキーを Go のランダムな map 順で解決するため、同じ入力でも結果が変わることがあります。たとえば `foo.a = ${?foo.a}bar` の次の行に `foo.b = ${foo.a}` を書くと、パースに成功する実行と `detected substitution cycle` で失敗する実行があります（2026-12-23 の計測で 100 回中 20 回失敗）。
+gurkankaymak/hocon v1.5.0 はオブジェクトのキーを Go のランダムな map 順で解決するため、同じ入力でも結果が変わることがあります。たとえば `foo.a = ${?foo.a}bar` の次の行に `foo.b = ${foo.a}` を書くと、パースに成功する実行と `detected substitution cycle` で失敗する実行があります（2026-12-23 に Go 1.27 で計測した失敗率はおよそ 5〜8 回に 1 回。率は Go ツールチェーンの map 実装に依存します）。
 
 ### 設定フレームワーク
 

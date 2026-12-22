@@ -461,7 +461,7 @@ Verified against [gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v
 | `FromMap` / `Empty` value factories | ✅ (since v1.4.0) | ⚠️ (typed `Object{…}.ToConfig()`, no `map[string]any`) |
 | Minimum Go version (`go.mod`) | 1.23 | 1.17 |
 
-gurkankaymak/hocon v1.5.0 resolves an object's keys in Go's randomized map order, so it can give different results for the same input. For example, `foo.a = ${?foo.a}bar` followed by `foo.b = ${foo.a}` on the next line parses in some runs and fails with `detected substitution cycle` in others (20 of 100 runs on 2026-12-23).
+gurkankaymak/hocon v1.5.0 resolves an object's keys in Go's randomized map order, so it can give different results for the same input. For example, `foo.a = ${?foo.a}bar` followed by `foo.b = ${foo.a}` on the next line parses in some runs and fails with `detected substitution cycle` in others (roughly 1 run in 5 to 8 with Go 1.27 on 2026-12-23; the rate depends on the Go toolchain's map implementation).
 
 ### Config Framework
 
