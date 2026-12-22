@@ -432,9 +432,9 @@ Apple M4 Pro 上で `go test -bench`（Go 組み込みのベンチマーク）�
 
 ### HOCON 実装
 
-[gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v1.4.0** と 2026-10-16 に比較。
+[gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v1.5.0** と 2026-12-23 に比較。
 
-| 機能 | go.hocon | gurkankaymak/hocon v1.4.0 |
+| 機能 | go.hocon | gurkankaymak/hocon v1.5.0 |
 | --- | :---: | :---: |
 | 代入（`${path}`） | ✅ | ✅ |
 | オプショナル代入（`${?path}`） | ✅ | ✅ |
@@ -445,7 +445,7 @@ Apple M4 Pro 上で `go test -bench`（Go 組み込みのベンチマーク）�
 | 循環 include の検出 | ✅ | ❌（循環を検査しない。再帰は "too many open files" エラーかスタックオーバーフローで止まる） |
 | ドキュメントのルートが配列（`[1, 2]`） | ❌（設計上の判断 — [既知の制限](#既知の制限) を参照） | ⚠️（`GetRoot()` が配列を返す。中の代入は解決されない） |
 | オブジェクト / 配列の連結 | ✅ | ✅ |
-| 型変換 | ✅ | ⚠️（文字列 → 数値 / 真偽値のみ。`1` のような整数は `GetFloat64E` が失敗し、`GetIntSliceE` は `"1"` を変換しない） |
+| 型変換 | ✅ | ⚠️（部分的: 文字列 ↔ 数値 / 真偽値は変換できるが、`1` のような整数は `GetFloat64E` が失敗し、`GetIntSliceE` は `"1"` を変換しない） |
 | Duration パース（`30s`、`5m`） | ✅ | ⚠️（クォートなしのリテラルのみ。クォートした `"30s"` や環境変数から来た値は `GetDurationE` が失敗） |
 | バイトサイズパース（`512MB`） | ✅ | ❌（文字列としてパース） |
 | `+=` 追記 | ✅ | ✅ |
@@ -455,6 +455,8 @@ Apple M4 Pro 上で `go test -bench`（Go 組み込みのベンチマーク）�
 | 遅延解決（parse / withFallback / resolve） | ✅（v1.4.0 から） | ✅（v1.3.0 から） |
 | `FromMap` / `Empty` | ✅（v1.4.0 から） | ⚠️（型付きの `Object{…}.ToConfig()`。`map[string]any` は不可） |
 | 最低 Go バージョン（`go.mod`） | 1.23 | 1.17 |
+
+gurkankaymak/hocon v1.5.0 はオブジェクトのキーを Go のランダムな map 順で解決するため、同じ入力でも結果が変わることがあります。たとえば `foo.a = ${?foo.a}bar` の次の行に `foo.b = ${foo.a}` を書くと、パースに成功する実行と `detected substitution cycle` で失敗する実行があります（2026-12-23 の計測で 100 回中 20 回失敗）。
 
 ### 設定フレームワーク
 

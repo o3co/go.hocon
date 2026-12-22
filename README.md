@@ -437,9 +437,9 @@ For typical application configs (loaded once at startup), the parsing cost is ne
 
 ### HOCON Implementation
 
-Verified against [gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v1.4.0** on 2026-10-16.
+Verified against [gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v1.5.0** on 2026-12-23.
 
-| Feature | go.hocon | gurkankaymak/hocon v1.4.0 |
+| Feature | go.hocon | gurkankaymak/hocon v1.5.0 |
 | --- | :---: | :---: |
 | Substitutions (`${path}`) | ✅ | ✅ |
 | Optional substitutions (`${?path}`) | ✅ | ✅ |
@@ -450,7 +450,7 @@ Verified against [gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v
 | Circular include detection | ✅ | ❌ (no cycle check; the recursion ends in a "too many open files" error or a stack overflow) |
 | Array as the document root (`[1, 2]`) | ❌ (by design — see [Known Limitations](#known-limitations)) | ⚠️ (`GetRoot()` returns the array; substitutions inside it are left unresolved) |
 | Object/Array concatenation | ✅ | ✅ |
-| Type coercion | ✅ | ⚠️ (string → number/bool only; an integer such as `1` fails `GetFloat64E`, and `GetIntSliceE` does not convert `"1"`) |
+| Type coercion | ✅ | ⚠️ (partial: string ↔ number/bool works, but an integer such as `1` fails `GetFloat64E`, and `GetIntSliceE` does not convert `"1"`) |
 | Duration parsing (`30s`, `5m`) | ✅ | ⚠️ (unquoted literals only; a quoted `"30s"` or one from an env var fails `GetDurationE`) |
 | Byte size parsing (`512MB`) | ✅ | ❌ (parses as a string) |
 | `+=` append | ✅ | ✅ |
@@ -460,6 +460,8 @@ Verified against [gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v
 | Deferred resolution (parse / withFallback / resolve) | ✅ (since v1.4.0) | ✅ (since v1.3.0) |
 | `FromMap` / `Empty` value factories | ✅ (since v1.4.0) | ⚠️ (typed `Object{…}.ToConfig()`, no `map[string]any`) |
 | Minimum Go version (`go.mod`) | 1.23 | 1.17 |
+
+gurkankaymak/hocon v1.5.0 resolves an object's keys in Go's randomized map order, so it can give different results for the same input. For example, `foo.a = ${?foo.a}bar` followed by `foo.b = ${foo.a}` on the next line parses in some runs and fails with `detected substitution cycle` in others (20 of 100 runs on 2026-12-23).
 
 ### Config Framework
 
