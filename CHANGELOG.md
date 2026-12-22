@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a surrogate-pair escape in a quoted string is one character ([xx.hocon#134](https://github.com/o3co/xx.hocon/issues/134))
+
+- `"\uD83D\uDE00"` is now U+1F600, as in JSON and Lightbend, in values,
+  keys, quoted substitution path elements and include names. It used to be a
+  `*ParseError`.
+- An unpaired surrogate escape is still a `*ParseError` (S1.2.6): a Go string
+  cannot hold one.
+
 ### Changed — `cmd/hocon-json` reports the error category ([o3co/xx.hocon#153](https://github.com/o3co/xx.hocon/issues/153))
 
 - The differential adapter's `{"__error__": …}` record gains `"category"`: the error category of

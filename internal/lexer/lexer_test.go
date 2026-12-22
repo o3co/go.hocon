@@ -381,6 +381,57 @@ func TestUnicodeEscapeInvalid(t *testing.T) {
 	}
 }
 
+// A high surrogate escape directly followed by a low surrogate escape is one
+// character, as in JSON and Lightbend (xx.hocon#134).
+func TestUnicodeEscapeSurrogatePair(t *testing.T) {
+	tests := []struct{ input, want string }{
+		{`"\uD83D\uDE00"`, "\U0001F600"},
+		{`"\ud83d\ude00"`, "\U0001F600"},
+		{`"\uD800\uDC00\uDBFF\uDFFF"`, "\U00010000\U0010FFFF"},
+		{`"a\uD83D\uDE00b\n"`, "a\U0001F600b\n"},
+	}
+	for _, tc := range tests {
+		tokens := tokenize(tc.input)
+		if tokens[0].Type != lexer.TokenString || tokens[0].Value != tc.want {
+			t.Errorf("tokenize(%s) = %v %q, want %q", tc.input, tokens[0].Type, tokens[0].Value, tc.want)
+		}
+	}
+}
+
+func TestUnicodeEscapeSurrogatePairInSubstitutionPath(t *testing.T) {
+	tok := tokenize(`${x."\uD83D\uDE00"}`)[0]
+	if tok.Type != lexer.TokenSubstitution {
+		t.Fatalf("got %v %q, want a substitution", tok.Type, tok.Value)
+	}
+	segs := tok.Subst.Segments
+	if len(segs) != 2 || segs[1].Text != "\U0001F600" {
+		t.Errorf("got segments %+v, want x and U+1F600", segs)
+	}
+}
+
+// S1.2.6: an unpaired surrogate is rejected, since a Go string cannot hold it.
+func TestUnicodeEscapeUnpairedSurrogate(t *testing.T) {
+	const unpaired = "unpaired surrogate"
+	tests := []struct{ input, want string }{
+		{`"\uD83D"`, unpaired},
+		{`"\uD83Da"`, unpaired},
+		{`"\uD83D\n"`, unpaired},
+		{`"\uD83D\u0041"`, unpaired},
+		{`"\uD83D\uD83D\uDE00"`, unpaired},
+		{`"\uDE00"`, unpaired},
+		{`"\uDE00\uD83D"`, unpaired},
+		{`"\uD83D`, unpaired},
+		{`"\uD83D\uZZZZ"`, "non-hex char 'Z'"},
+		{`"\uD83D\u`, "unexpected end"},
+	}
+	for _, tc := range tests {
+		tok := tokenize(tc.input)[0]
+		if tok.Type != lexer.TokenError || !strings.Contains(tok.Value, tc.want) {
+			t.Errorf("tokenize(%s) = %v %q, want an error containing %q", tc.input, tok.Type, tok.Value, tc.want)
+		}
+	}
+}
+
 func TestUnquotedParenthesesAreUnquotedContent(t *testing.T) {
 	// Post-xx.hocon#34 (Option C, mirrors ts.hocon): parens `(` and `)` are NOT
 	// in the HOCON.md L274 forbidden set. They are ordinary unquoted-string

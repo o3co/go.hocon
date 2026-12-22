@@ -360,10 +360,8 @@ var corpusGaps = map[string]map[string]knownGap{
 		"rv145": {xx67WindowGap, []failureKind{failJSON}},
 		"rv146": {xx67WindowGap, []failureKind{failJSON}},
 		"rv147": {xx67WindowGap, []failureKind{failErrorExpected}},
-		// rv148 and rv149 fail at parse, before resolution starts (xx.hocon#134),
-		// not for a window reason; pinned to that error (corpusGapPins).
-		"rv148": {xx134Gap, []failureKind{failStepError}},
-		"rv149": {xx134Gap, []failureKind{failNotLimit}},
+		"rv148": {xx67WindowGap, []failureKind{failJSON}},
+		"rv149": {xx67WindowGap, []failureKind{failErrorExpected}},
 		"rv150": {xx67WindowGap, []failureKind{failJSON}},
 		"rv151": {xx67WindowGap, []failureKind{failJSON}},
 		"rv153": {xx67WindowGap, []failureKind{failJSON}},
@@ -438,8 +436,6 @@ var corpusGaps = map[string]map[string]knownGap{
 // (TestFixtureInventory).
 var corpusGapPins = map[string]map[string]string{
 	"resolution-model": {
-		"rv148": xx134ParseError,
-		"rv149": xx134ParseError,
 		"rv011": pinCycleAsResolve,
 		"rv021": pinCycleAsResolve,
 		"rv055": pinCycleAsResolve,
@@ -477,16 +473,6 @@ var dedicatedRunnerGaps = map[string]map[string]knownGap{
 		"sr05": {selfRefCycleGap, []failureKind{failErrorCategory}},
 	},
 }
-
-// xx134ParseError is go.hocon's error on the valid surrogate-pair escape of
-// rv148 and rv149 (xx.hocon#134), up to the end of the error: the " (" is the
-// start of the runner's own note after it.
-const xx134ParseError = "at line 4, col 5: invalid unicode escape: surrogate codepoint ("
-
-const xx134Gap = "o3co/xx.hocon#134: go.hocon rejects a valid \\uXXXX surrogate-pair escape in a quoted " +
-	"string (ParseError \"invalid unicode escape: surrogate codepoint\") before resolution starts, so the " +
-	"o3co-limit case rv149 fails with that instead of its resolution-limit error, and rv148 does not load — " +
-	"a parser fix, not the window port"
 
 const xx153CycleCategoryGap = "o3co/xx.hocon#153 (resolution-model §0, §6): the case fails, but go.hocon's " +
 	"resolver reports a cycle as an unresolved substitution or an unresolved substitution as a cycle " +
