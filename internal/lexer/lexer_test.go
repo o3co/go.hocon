@@ -409,6 +409,19 @@ func TestUnicodeEscapeSurrogatePairInSubstitutionPath(t *testing.T) {
 	}
 }
 
+// The column after a pair counts each of its twelve source characters.
+func TestUnicodeEscapeSurrogatePairColumn(t *testing.T) {
+	for _, tok := range tokenize(`"\uD83D\uDE00" = 1`) {
+		if tok.Type == lexer.TokenEquals {
+			if tok.Line != 1 || tok.Col != 16 {
+				t.Errorf("'=' at %d:%d, want 1:16", tok.Line, tok.Col)
+			}
+			return
+		}
+	}
+	t.Fatal("no '=' token")
+}
+
 // S1.2.6: an unpaired surrogate is rejected, since a Go string cannot hold it.
 func TestUnicodeEscapeUnpairedSurrogate(t *testing.T) {
 	const unpaired = "unpaired surrogate"
