@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 )
 
 // TokenType identifies the type of a lexed token.
@@ -335,26 +337,9 @@ func (l *Lexer) readQuotedStringBody(startLine, startCol int) (string, *Token) {
 			case 'f':
 				sb.WriteByte('\f')
 			case 'u':
-				hex := make([]rune, 0, 4)
-				for i := 0; i < 4; i++ {
-					hch, hok := l.peek()
-					if !hok {
-						errTok := Token{Type: TokenError, Value: "invalid unicode escape: unexpected end", Line: startLine, Col: startCol}
-						return "", &errTok
-					}
-					if !isHexDigit(hch) {
-						errTok := Token{Type: TokenError, Value: fmt.Sprintf("invalid unicode escape: non-hex char '%c'", hch), Line: startLine, Col: startCol}
-						return "", &errTok
-					}
-					hex = append(hex, l.advance())
-				}
-				codePoint, _ := strconv.ParseInt(string(hex), 16, 32)
-				r := rune(codePoint)
-				// Reject surrogate codepoints — they are not valid Unicode scalar values.
-				// Go's rune / string is UTF-8; surrogates cannot be encoded. Match rs.hocon behavior.
-				if r >= 0xD800 && r <= 0xDFFF {
-					errTok := Token{Type: TokenError, Value: "invalid unicode escape: surrogate codepoint", Line: startLine, Col: startCol}
-					return "", &errTok
+				r, errTok := l.readUnicodeEscape(startLine, startCol)
+				if errTok != nil {
+					return "", errTok
 				}
 				sb.WriteRune(r)
 			default:
@@ -366,6 +351,48 @@ func (l *Lexer) readQuotedStringBody(startLine, startCol int) (string, *Token) {
 		l.advance()
 		sb.WriteRune(ch)
 	}
+}
+
+// readUnicodeEscape decodes a \uXXXX escape whose "\u" has already been
+// consumed. A high surrogate directly followed by a \uXXXX low surrogate is
+// one character, as in JSON. An unpaired surrogate is an error (S1.2.6): a Go
+// string cannot hold it. startLine/startCol are the position of the string's
+// opening '"'.
+func (l *Lexer) readUnicodeEscape(startLine, startCol int) (rune, *Token) {
+	r, errTok := l.readHex4(startLine, startCol)
+	if errTok != nil || !utf16.IsSurrogate(r) {
+		return r, errTok
+	}
+	if l.pos+1 < len(l.src) && l.src[l.pos] == '\\' && l.src[l.pos+1] == 'u' {
+		l.advance() // consume '\'
+		l.advance() // consume 'u'
+		low, errTok := l.readHex4(startLine, startCol)
+		if errTok != nil {
+			return 0, errTok
+		}
+		// DecodeRune gives U+FFFD unless (r, low) is a high-low pair.
+		if combined := utf16.DecodeRune(r, low); combined != unicode.ReplacementChar {
+			return combined, nil
+		}
+	}
+	return 0, &Token{Type: TokenError, Value: "invalid unicode escape: unpaired surrogate codepoint", Line: startLine, Col: startCol}
+}
+
+// readHex4 reads the four hex digits of a \uXXXX escape.
+func (l *Lexer) readHex4(startLine, startCol int) (rune, *Token) {
+	hex := make([]rune, 0, 4)
+	for i := 0; i < 4; i++ {
+		hch, hok := l.peek()
+		if !hok {
+			return 0, &Token{Type: TokenError, Value: "invalid unicode escape: unexpected end", Line: startLine, Col: startCol}
+		}
+		if !isHexDigit(hch) {
+			return 0, &Token{Type: TokenError, Value: fmt.Sprintf("invalid unicode escape: non-hex char '%c'", hch), Line: startLine, Col: startCol}
+		}
+		hex = append(hex, l.advance())
+	}
+	codePoint, _ := strconv.ParseInt(string(hex), 16, 32)
+	return rune(codePoint), nil
 }
 
 func (l *Lexer) readString(line, col int) Token {
