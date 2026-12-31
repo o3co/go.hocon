@@ -1353,6 +1353,14 @@ func (c *Config) WithFallback(fallback *Config) *Config {
 	// starts over from the source, so a path that had resolved reads as
 	// unresolved again until the next Resolve, which gives the same final
 	// values.
+	if c.tree == nil && fallback.tree == nil {
+		return &Config{
+			root:              resolver.MergeResolved(c.root, fallback.root),
+			resolved:          true,
+			parseBaseDir:      c.parseBaseDir,
+			originDescription: c.originDescription,
+		}
+	}
 	merged := resolver.MergeTrees(c.sourceTree(), fallback.sourceTree())
 	return newTreeConfig(merged, c.parseBaseDir, c.originDescription)
 }

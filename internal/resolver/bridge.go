@@ -174,12 +174,70 @@ func MergeTrees(receiver, fallback *Tree) *Tree {
 	return &Tree{root: window.WithFallback(receiver.root, fallback.root)}
 }
 
+// MergeResolved is MergeTrees for two resolved objects, on the public values:
+// neither holds a substitution, so the merge is F2, F5 and F6 of §2.1 only.
+// Values are shared (ObjectVal), and so is the result: only objects that both
+// sides hold are made anew, each pair once, where a tree would hold every
+// shared value once per place. nil is an empty object (the zero Config).
+func MergeResolved(receiver, fallback *ObjectVal) *ObjectVal {
+	if receiver == nil {
+		receiver = newObjectVal()
+	}
+	if fallback == nil {
+		return receiver
+	}
+	m := resolvedMerge{}
+	return m.merge(receiver, fallback).(*ObjectVal)
+}
+
+type resolvedMerge map[[2]*ObjectVal]*ObjectVal
+
+func (m resolvedMerge) merge(top, below Val) Val {
+	t, ok := top.(*ObjectVal)
+	if !ok || t.flag { // F2
+		return top
+	}
+	b, ok := below.(*ObjectVal)
+	if !ok { // F6
+		out := *t
+		out.flag = true
+		return &out
+	}
+	pair := [2]*ObjectVal{t, b}
+	if out := m[pair]; out != nil {
+		return out
+	}
+	out := newObjectVal() // F5
+	out.flag = b.flag
+	for _, k := range t.keys {
+		v := t.values[k]
+		if other, both := b.values[k]; both {
+			v = m.merge(v, other)
+		}
+		out.set(k, v)
+	}
+	for _, k := range b.keys {
+		if _, both := t.values[k]; !both {
+			out.set(k, b.values[k])
+		}
+	}
+	m[pair] = out
+	return out
+}
+
 // TreeFromObject is a resolved object as a tree (a .properties include, a
 // resolved Config handed to WithFallback or ResolveWith). A string counts as
 // quoted, as in Lightbend's fromAnyRef and .properties parsing, unless a
 // resolve made it from an unquoted one; an object ignores fallbacks when a
-// resolve made it from one that does.
+// resolve made it from one that does. nil is an empty object (the zero
+// Config).
+//
+// A field knows its path, so a value shared by several places is converted
+// once per place.
 func TreeFromObject(o *ObjectVal) *Tree {
+	if o == nil {
+		o = newObjectVal()
+	}
 	obj := treeFromObject(o, nil)
 	window.Freeze(obj)
 	return &Tree{root: obj}
@@ -574,7 +632,13 @@ func (in *includer) loadPackage(identifier, file string, level int) (window.Obje
 	if err != nil {
 		var re *ResolveError
 		if errors.As(err, &re) {
-			return nil, &ResolveError{Message: fmt.Sprintf("in %s: %s", virtualPath, err.Error()), FilePath: virtualPath}
+			// From a nested include: its kind, position and file stay.
+			out := *re
+			out.Message = fmt.Sprintf("in %s: %s", virtualPath, re.Message)
+			if out.FilePath == "" {
+				out.FilePath = virtualPath
+			}
+			return nil, &out
 		}
 		werr := translate(err, virtualPath)
 		if wre, ok := werr.(*ResolveError); ok {
