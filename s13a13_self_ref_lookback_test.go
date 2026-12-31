@@ -34,9 +34,9 @@ func TestS13a13_SelfRefLookback_Fixtures(t *testing.T) {
 }
 
 // TestS13a13_NestedPriorDoesNotCollideWithTopLevel is a regression test for the
-// go-T3 fix: a nested self-ref overwrite (foo.a = ${?foo.a}bar) must NOT pollute
-// r.priorValues under the bare leaf key "a", which would cause an unrelated
-// top-level `a = ${?a}zzz` to incorrectly inherit "nested" as its prior value.
+// go-T3 fix: a nested self-ref overwrite (foo.a = ${?foo.a}bar) must NOT
+// give a value to the bare leaf key "a": an unrelated
+// top-level `a = ${?a}zzz` must not see "nested".
 func TestS13a13_NestedPriorDoesNotCollideWithTopLevel(t *testing.T) {
 	const src = `foo.a = "nested"` + "\n" + `foo.a = ${?foo.a}bar` + "\n" + `a = ${?a}zzz`
 	cfg, err := hocon.ParseString(src)
@@ -48,6 +48,6 @@ func TestS13a13_NestedPriorDoesNotCollideWithTopLevel(t *testing.T) {
 		t.Errorf("foo.a: got %q, want %q", got, "nestedbar")
 	}
 	if got := cfg.GetString("a"); got != "zzz" {
-		t.Errorf("a: got %q, want %q (must NOT inherit nested prior via bare-key collision)", got, "zzz")
+		t.Errorf("a: got %q, want %q (must NOT see the nested value)", got, "zzz")
 	}
 }

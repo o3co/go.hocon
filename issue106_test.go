@@ -1,6 +1,7 @@
 package hocon_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -130,7 +131,7 @@ steps = ${steps} [
 // TestIssue106_NestedIncludePriorDoesNotLeakTopLevel pins the
 // multi-agent-review finding (Claude + Codex convergence): when a nested
 // include overrides a key inside a wrapper object, the parent's prior must
-// NOT leak into the resolver-wide priorValues map under the same leaf name.
+// NOT leak to a top-level key of the same leaf name.
 // Otherwise an unrelated top-level self-referential substitution with the
 // same leaf key would incorrectly find the nested prior. Mirrors the
 // S13a13 TestS13a13_NestedPriorDoesNotCollideWithTopLevel scenario for the
@@ -196,29 +197,31 @@ func TestIssue106_SequentialIncludesOverrideParent(t *testing.T) {
 	}
 }
 
-// TestIssue106_LenientSelfRefDeferredPlaceholder pins the lenient-mode change
-// to resolveSubst: a required self-referential substitution with no prior
-// value used to error, but under lenient mode (AllowUnresolved=true) it now
-// defers the placeholder so a subsequent ResolveTree pass (with a prior
-// supplied externally) can complete it. Used by the include path; this test
-// keeps the AllowUnresolved code path honest.
-func TestIssue106_LenientSelfRefDeferredPlaceholder(t *testing.T) {
-	skipUntilRepin(t, `a cycle for a = ${a} "suffix", under allowUnresolved too`)
-	// Parse without resolution, then resolve in lenient (AllowUnresolved) mode.
-	// `a = ${a} "suffix"` is a required self-ref against itself; under lenient
-	// mode we expect the placeholder to remain (no error). A subsequent merge
-	// supplying a prior `a` should let it complete.
-	cfg, err := hocon.ParseStringWithOptions(`a = ${a} "suffix"`,
-		hocon.DefaultParseOptions().WithResolveSubstitutions(false))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
+// TestIssue106_SelfRefNeedsItsFallbackBeforeResolve: a required
+// self-reference with nothing below it is a cycle, under allowUnresolved too
+// (as in Lightbend). A fallback merged in before the Resolve gives it a value.
+func TestIssue106_SelfRefNeedsItsFallbackBeforeResolve(t *testing.T) {
+	deferred := func(src string) *hocon.Config {
+		cfg, err := hocon.ParseStringWithOptions(src, hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		return cfg
 	}
-	resolved, err := cfg.Resolve(hocon.DefaultResolveOptions().WithAllowUnresolved(true))
-	if err != nil {
-		t.Fatalf("Resolve(AllowUnresolved=true): %v", err)
+	selfRef := deferred(`a = ${a} "suffix"`)
+	for _, allow := range []bool{false, true} {
+		_, err := selfRef.Resolve(hocon.DefaultResolveOptions().WithAllowUnresolved(allow))
+		var re *hocon.ResolveError
+		if !errors.As(err, &re) {
+			t.Errorf("allowUnresolved=%v: want a *ResolveError, got %v", allow, err)
+		}
 	}
-	if resolved.IsResolved() {
-		t.Error("expected IsResolved()=false because self-ref had no prior; resolver should defer the placeholder")
+	resolved, err := selfRef.WithFallback(deferred("a = x")).Resolve(hocon.DefaultResolveOptions())
+	if err != nil {
+		t.Fatalf("with a fallback: %v", err)
+	}
+	if got := resolved.GetString("a"); got != "x suffix" {
+		t.Errorf("a = %q, want %q", got, "x suffix")
 	}
 }
 

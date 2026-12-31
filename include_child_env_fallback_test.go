@@ -17,32 +17,20 @@ import (
 	"github.com/o3co/go.hocon"
 )
 
-// Bug regression suite for #128: the include-child path of resolveSubstitutions
-// constructed a fresh result object and copied obj.values[k] forward but
-// dropped obj.priorValues. For the canonical "default + optional env override"
-// pattern
+// Bug regression suite for #128: the "default + optional env override" pattern
 //
 //	registry {
 //	  instance-id = "localhost"
 //	  instance-id = ${?REGISTRY_INSTANCE_ID}
 //	}
 //
-// reached through an include (file or package), this stripped the prior chain
-// at the include boundary. When the parent's strict resolve pass then evaluated
-// the still-placeholder ${?…} and the env var was unset, the optional return
-// looked up obj.priorValues[k] in an empty map and dropped the field entirely
-// — silently regressing the documented Lightbend semantics where the prior
-// duplicate-key assignment must be retained.
-//
-// Originally fixed in PR #129 by carrying obj.priorValues across the include
-// child's own resolve pass. Since #135 the include child no longer resolves at
-// all — it returns an unresolved tree, the parent merges it (priors and all),
-// and ResolveTree's single top-level pass falls back to the merged prior when
-// the optional ${?…} is unsatisfied — so the original-source assignment is
-// retained without any child-scoped carry.
+// reached through an include (file or package) dropped the field when the env
+// var was unset: the default below the optional substitution was lost at the
+// include boundary. An included file is merged unresolved, with every
+// assignment kept, so the default stays.
 //
 // These regression tests pin both halves of the bug (env set → applied; env
-// unset → prior retained) on both the file-include and include-package
+// unset → default retained) on both the file-include and include-package
 // (E11) paths, plus the deferred parse/resolve lifecycle.
 
 // unsetEnvForTest unsets `key` for the duration of the test and restores any

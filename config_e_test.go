@@ -84,12 +84,11 @@ func TestIssue142_GetStringE_MissingKey(t *testing.T) {
 }
 
 // GetConfigE on an unresolved OBJECT path must also wrap ErrNotResolved (the
-// lookupE branch walks ObjectVal recursively via isUnresolvedPlaceholder, so
+// lookupE branch looks into the object, so
 // any transitive unresolved placeholder under the path surfaces it). This pins
 // that the wrapping is not scalar-only.
 func TestIssue142_GetConfigE_UnresolvedWrapsErrNotResolved(t *testing.T) {
-	skipUntilRepin(t, `a cycle for obj.x = ${obj.x} "suffix"`)
-	cfg, err := hocon.ParseStringWithOptions(`obj { x = ${obj.x} "suffix" }`,
+	cfg, err := hocon.ParseStringWithOptions(`obj { x = ${missing} "suffix" }`,
 		hocon.DefaultParseOptions().WithResolveSubstitutions(false))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -108,12 +107,11 @@ func TestIssue142_GetConfigE_UnresolvedWrapsErrNotResolved(t *testing.T) {
 }
 
 func TestIssue142_UnresolvedWrapsErrNotResolved(t *testing.T) {
-	skipUntilRepin(t, `a cycle for x = ${x} "suffix"`)
 	// An unresolved placeholder must surface as a *ConfigError whose Unwrap
 	// chain returns ErrNotResolved — so callers can use errors.Is. Build an
 	// unresolved Config the same way issue106_test.go does: parse without
 	// substitution resolution, then Resolve(AllowUnresolved=true).
-	cfg, err := hocon.ParseStringWithOptions(`x = ${x} "suffix"`,
+	cfg, err := hocon.ParseStringWithOptions(`x = ${missing} "suffix"`,
 		hocon.DefaultParseOptions().WithResolveSubstitutions(false))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -123,7 +121,7 @@ func TestIssue142_UnresolvedWrapsErrNotResolved(t *testing.T) {
 		t.Fatalf("Resolve(AllowUnresolved=true): %v", err)
 	}
 	if resolved.IsResolved() {
-		t.Fatal("expected unresolved Config (self-ref with no prior)")
+		t.Fatal("expected unresolved Config (undefined substitution)")
 	}
 	_, gerr := resolved.GetStringE("x")
 	if !errors.Is(gerr, hocon.ErrNotResolved) {

@@ -277,6 +277,7 @@ var corpusGaps = map[string]map[string]knownGap{
 	"resolution-model": {
 		"rv142": {goCLimitsGap, []failureKind{failErrorExpected}},
 		"rv147": {goCLimitsGap, []failureKind{failErrorExpected}},
+		"rv149": {goCLimitsGap, []failureKind{failErrorExpected}},
 	},
 }
 
