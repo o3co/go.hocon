@@ -108,6 +108,8 @@ func (o *ObjectVal) GetPrior(key string) (Val, bool) {
 // into both-object collision is suppressed at that key and the fallback's
 // object is discarded.  The barrier is signalled by receiver.priorValues[k]
 // being non-object — no external bookkeeping required from callers.
+// A substitution or concatenation there is no barrier: it may still give an
+// object (`b = ${x}`, `b.c = 1`).
 func MergeUnresolved(receiver, fallback *ObjectVal) *ObjectVal {
 	if receiver == nil {
 		return fallback
@@ -141,7 +143,7 @@ func MergeUnresolved(receiver, fallback *ObjectVal) *ObjectVal {
 					// Check composition barrier: receiver's own prior for k is non-object.
 					barrierActive := false
 					if recPrior, hasPrior := receiver.priorValues[k]; hasPrior {
-						if _, priorIsObj := recPrior.(*ObjectVal); !priorIsObj {
+						if _, priorIsObj := recPrior.(*ObjectVal); !priorIsObj && !mayBeUndefined(recPrior) {
 							barrierActive = true
 						}
 					}
@@ -1017,6 +1019,7 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 			// review on PR #121.
 			fullKey := segmentsToKey(append(append([]string{}, pathPrefix...), key))
 			if existing, ok := obj.Get(key); ok {
+				keep := keepsSavedBelow(obj.priorValues[key], existing, val)
 				if eo, eok := existing.(*ObjectVal); eok {
 					if nv, nok := val.(*ObjectVal); nok {
 						childPath := append(append([]string{}, pathPrefix...), key)
@@ -1039,7 +1042,7 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 				// itself contains `${key}` against the OLD prior so the saved
 				// value is always self-ref-free (#118 chain invariant).
 				priorToSave, doSave := foldOrSkipPrior(existing, fullKey, r.priorValues[fullKey])
-				if doSave {
+				if doSave && !keep {
 					r.notePrior(priorToSave, existing, r.depth, fullKey, &field, r.priorValues[fullKey], obj.priorValues[key])
 					r.priorValues[fullKey] = priorToSave
 					obj.priorValues[key] = priorToSave // per-object scope for optional-substitution fallback
@@ -1048,6 +1051,7 @@ func (r *resolver) resolveObject(node *parser.ObjectNode, fallback *ObjectVal, p
 			}
 			obj.set(key, val)
 		} else {
+			r.saveReplacedPlaceholder(obj, field.Key, pathPrefix, &field)
 			r.setPath(obj, field.Key, val, field.Key, &field)
 		}
 	}
@@ -1992,12 +1996,96 @@ func (r *resolver) lookupPathObj(obj *ObjectVal, segments []string) (*ObjectVal,
 	return ov, ok
 }
 
+// saveReplacedPlaceholder saves the substitution or concatenation that setPath
+// is about to replace with an object on the way to key's last segment
+// (`b = ${x}`, then `b.c = 1`): it may resolve to an object, which then merges
+// below the new one. A value already saved below it stays instead: there is
+// room for one, and the placeholder may turn out undefined (`a.x = 1`,
+// `a = ${?U}`, `a.y = 2`).
+func (r *resolver) saveReplacedPlaceholder(obj *ObjectVal, key, pathPrefix []string, field *parser.FieldNode) {
+	for i, seg := range key[:len(key)-1] {
+		existing, ok := obj.Get(seg)
+		if !ok {
+			return
+		}
+		if child, isObj := existing.(*ObjectVal); isObj {
+			obj = child
+			continue
+		}
+		if _, saved := obj.priorValues[seg]; !saved && mayBeUndefined(existing) {
+			fullKey := segmentsToKey(append(append([]string{}, pathPrefix...), key[:i+1]...))
+			if prior, doSave := foldOrSkipPrior(existing, fullKey, nil); doSave {
+				r.notePrior(prior, existing, r.depth+i, fullKey, field)
+				obj.priorValues[seg] = prior
+			}
+		}
+		return
+	}
+}
+
+// keepsSavedBelow reports whether saved, the value saved below the object
+// existing, must stay when the object val merges over existing: saved is a
+// substitution or concatenation that may still give an object to merge with,
+// and neither object looks back at the other.
+func keepsSavedBelow(saved, existing, val Val) bool {
+	if saved == nil || !mayBeUndefined(saved) {
+		return false
+	}
+	eo, eok := existing.(*ObjectVal)
+	nv, nok := val.(*ObjectVal)
+	return eok && nok && isPlain(eo) && isPlain(nv)
+}
+
+// mayBeUndefined reports whether only resolving tells if v gives a value (and
+// of what kind).
+func mayBeUndefined(v Val) bool {
+	switch v.(type) {
+	case *substPlaceholder, *concatPlaceholder:
+		return !isPlain(v)
+	}
+	return false
+}
+
+// isPlain reports whether v, saved previous values included, holds no
+// substitution, and no concatenation other than text (`10 s`).
+func isPlain(v Val) bool {
+	switch t := v.(type) {
+	case *substPlaceholder:
+		return false
+	case *concatPlaceholder:
+		for _, e := range t.vals {
+			if _, ok := e.(*ScalarVal); !ok {
+				return false
+			}
+		}
+	case *ArrayVal:
+		for _, e := range t.Elements {
+			if !isPlain(e) {
+				return false
+			}
+		}
+	case *ObjectVal:
+		for _, e := range t.values {
+			if !isPlain(e) {
+				return false
+			}
+		}
+		for _, e := range t.priorValues {
+			if !isPlain(e) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (r *resolver) setPath(obj *ObjectVal, segments []string, val Val, fullPath []string, field *parser.FieldNode) {
 	if len(segments) == 1 {
 		key := segments[0]
 		fullKey := segmentsToKey(fullPath)
 		// Deep merge if both existing and new values are objects
 		if existing, ok := obj.Get(key); ok {
+			keep := keepsSavedBelow(obj.priorValues[key], existing, val)
 			if eo, eok := existing.(*ObjectVal); eok {
 				if nv, nok := val.(*ObjectVal); nok {
 					var composed bool
@@ -2026,7 +2114,7 @@ func (r *resolver) setPath(obj *ObjectVal, segments []string, val Val, fullPath 
 				old = obj.priorValues[key]
 			}
 			priorToSave, doSave := foldOrSkipPrior(existing, fullKey, old)
-			if doSave {
+			if doSave && !keep {
 				r.notePrior(priorToSave, existing, r.depth+len(fullPath)-1, fullKey, field, r.priorValues[fullKey], obj.priorValues[key])
 				// Write r.priorValues keyed by the FULL dotted path. The previous
 				// implementation deliberately avoided r.priorValues because it
