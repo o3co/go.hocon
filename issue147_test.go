@@ -34,8 +34,7 @@ a.b.child = { f1 = ${a.b.child.f1}" appended", g = 1 }`,
 		},
 		{
 			// Chained (length 3): each step's pre-merge value already holds a
-			// self-ref, so the recorded prior must be folded self-ref-free —
-			// recording it unfolded would recurse forever at resolve time.
+			// self-ref, and each looks back at the one below it.
 			name: "chained length-3 nested self-ref",
 			in: `a = { child = { f1 = "base" } }
 a = { child = { f1 = ${a.child.f1}"-x" } }

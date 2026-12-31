@@ -94,11 +94,7 @@ func parseWithOptions(input, filePath string, opts ParseOptions) (*Config, error
 		// Existing fused path: phase 1 + phase 2 via resolver.Resolve.
 		res, err := resolver.Resolve(ast, resolveOpts)
 		if err != nil {
-			wrapped := wrapResolveError(err)
-			if re, ok := wrapped.(*ResolveError); ok && re.FilePath == "" {
-				re.OriginDescription = opts.OriginDescription()
-			}
-			return nil, wrapped
+			return nil, wrapResolveError(err, filePath, opts.OriginDescription())
 		}
 		c := newConfig(res.Root)
 		c.parseBaseDir = baseDir
@@ -109,13 +105,9 @@ func parseWithOptions(input, filePath string, opts ParseOptions) (*Config, error
 	// remain as placeholders.
 	tree, err := resolver.BuildTree(ast, resolveOpts)
 	if err != nil {
-		wrapped := wrapResolveError(err)
-		if re, ok := wrapped.(*ResolveError); ok && re.FilePath == "" {
-			re.OriginDescription = opts.OriginDescription()
-		}
-		return nil, wrapped
+		return nil, wrapResolveError(err, filePath, opts.OriginDescription())
 	}
-	return newUnresolvedConfig(tree, baseDir, opts.OriginDescription()), nil
+	return newTreeConfig(tree, baseDir, opts.OriginDescription()), nil
 }
 
 func dirOf(path string) string {
@@ -127,16 +119,40 @@ func dirOf(path string) string {
 	return "."
 }
 
-func wrapResolveError(err error) error {
-	if re, ok := err.(*resolver.ResolveError); ok {
-		return &ResolveError{
-			Message:  re.Message,
-			Path:     re.Path,
-			Line:     re.Line,
-			Col:      re.Col,
-			FilePath: re.FilePath,
-			Cause:    re.Cause,
-		}
+// wrapResolveError is a resolver error as a public one. It names the file the
+// resolver found it in, else origin; a parse error the resolver finds in the
+// document itself names filePath first, as the parser's do.
+func wrapResolveError(err error, filePath, origin string) error {
+	re, ok := err.(*resolver.ResolveError)
+	if !ok {
+		return err
 	}
-	return err
+	if re.FilePath != "" {
+		origin = ""
+	}
+	if re.Kind == resolver.KindParse {
+		out := &ParseError{Message: re.Message, Line: re.Line, Col: re.Col, FilePath: re.FilePath, OriginDescription: origin}
+		if out.FilePath == "" && filePath != "" {
+			out.FilePath, out.OriginDescription = filePath, ""
+		}
+		return out
+	}
+	cause := re.Cause
+	switch re.Kind {
+	case resolver.KindNotResolved:
+		// resolution-model §8.2: a lookup that met a value kept unresolved;
+		// errors.Is(err, ErrNotResolved) detects it.
+		cause = ErrNotResolved
+	case resolver.KindLimit:
+		cause = ErrResolutionLimit // §10.3
+	}
+	return &ResolveError{
+		Message:           re.Message,
+		Path:              re.Path,
+		Line:              re.Line,
+		Col:               re.Col,
+		FilePath:          re.FilePath,
+		OriginDescription: origin,
+		Cause:             cause,
+	}
 }

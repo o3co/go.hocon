@@ -1068,8 +1068,9 @@ func (p *parser) parseSingleValue() (Node, error) {
 		return &SubstNode{pos: pos{line, col}, Path: val, Optional: optional, Segments: subst}, nil
 	case lexer.TokenString:
 		val := p.current.Value
+		quoted := p.current.IsQuoted
 		p.advance()
-		return &ScalarNode{pos: pos{line, col}, Raw: val, ValueType: "string"}, nil
+		return &ScalarNode{pos: pos{line, col}, Raw: val, ValueType: "string", Quoted: quoted}, nil
 	case lexer.TokenInclude:
 		// `include` as a bare unquoted word in value position is an unquoted
 		// string literal — e.g. `a = include` produces { a: "include" }.

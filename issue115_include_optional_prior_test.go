@@ -65,16 +65,8 @@ func TestS13_11_IncludeOptionalPriorFixtures(t *testing.T) {
 }
 
 // ioKnownGaps are the include-optional-prior rows go.hocon does not pass yet:
-// two #67-window acceptance rows, where go fails the resolve. io17's array
-// under an included object is hidden and never evaluated; io20's folded
-// self-ref survives an included `${?U} { … }` concat.
-var ioKnownGaps = map[string]knownGap{
-	"io17": {xx115WindowGap, []failureKind{failStepError}},
-	"io20": {xx115WindowGap, []failureKind{failStepError}},
-}
-
-const xx115WindowGap = "o3co/xx.hocon#115 (#67-window acceptance row): go fails the resolve " +
-	"where the window resolves — pending go window port (o3co/xx.hocon#67)"
+// none since the resolver window (io17, io20 were its acceptance rows).
+var ioKnownGaps = map[string]knownGap{}
 
 // TestIssue115_IncludedValueKeepsPrior carries each fixture inline with its
 // Lightbend 1.4.9 value: files maps a name to its content, "main.conf" is the

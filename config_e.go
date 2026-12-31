@@ -11,6 +11,7 @@ package hocon
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/o3co/go.hocon/internal/resolver"
@@ -30,34 +31,61 @@ import (
 // ErrNotResolved in their Unwrap chain so callers can `errors.Is(err,
 // hocon.ErrNotResolved)`.
 
-// lookupE is the (T, error)-sibling of lookup() / lookupSoft(): returns the
-// resolved value or a typed ConfigError, never panicking. Unresolved-placeholder
-// errors wrap ErrNotResolved for errors.Is matching.
+// lookupE is the value at path, or a typed ConfigError when the path is
+// missing (also below a null), continues below a scalar or a list (a type
+// mismatch), or continues below an unresolved value (wraps ErrNotResolved).
+// The value may be, or hold, an unresolved one: each getter checks the type
+// first, then resolvedE.
 func (c *Config) lookupE(path string) (resolver.Val, error) {
 	if path == "" {
 		return nil, &ConfigError{Path: path, Message: "empty path"}
 	}
 	segments := splitPath(path)
-	v, ok := lookupSegments(c.root, segments)
-	if !ok {
+	v, depth, found := c.root.At(segments)
+	switch found {
+	case resolver.FoundMissing:
 		return nil, &ConfigError{Path: path, Message: "key not found"}
-	}
-	if !c.resolved && isUnresolvedPlaceholder(v) {
-		return nil, &ConfigError{
-			Path:    path,
-			Message: "value is not resolved (call Resolve() first)",
-			cause:   ErrNotResolved,
-		}
+	case resolver.FoundNonObject:
+		return nil, &ConfigError{Path: path,
+			Message: fmt.Sprintf("expected object at %q, got %T", strings.Join(segments[:depth], "."), v)}
+	case resolver.FoundNotResolved:
+		return nil, notResolvedError(path)
 	}
 	return v, nil
 }
 
-// getScalarE is the (T, error)-sibling of getScalar(): returns the scalar value
-// or a typed ConfigError on missing / non-scalar / null.
+func notResolvedError(path string) *ConfigError {
+	return &ConfigError{
+		Path:    path,
+		Message: "value is not resolved (call Resolve() first)",
+		cause:   ErrNotResolved,
+	}
+}
+
+// resolvedE is an ErrNotResolved ConfigError when v, the value at path, is or
+// holds an unresolved value.
+func (c *Config) resolvedE(path string, v resolver.Val) error {
+	if c.isResolvedValue(v) {
+		return nil
+	}
+	return notResolvedError(path)
+}
+
+// getScalarE is the scalar at path, or a typed ConfigError. An object or a
+// list is a type mismatch whether or not it is resolved, and so is a merge
+// kept unresolved with an object on top; any other unresolved value is
+// ErrNotResolved (E12 decision 12, as Lightbend's getString).
 func (c *Config) getScalarE(path string) (*resolver.ScalarVal, error) {
 	v, err := c.lookupE(path)
 	if err != nil {
 		return nil, err
+	}
+	if k, ok := v.(*resolver.Kept); ok {
+		top := k.TopObject()
+		if top == nil {
+			return nil, notResolvedError(path)
+		}
+		v = top
 	}
 	sv, ok := v.(*resolver.ScalarVal)
 	if !ok {
@@ -69,22 +97,27 @@ func (c *Config) getScalarE(path string) (*resolver.ScalarVal, error) {
 	return sv, nil
 }
 
-// getArrayE is the (T, error)-sibling of getArray(): returns the array (with
-// S15 numeric-object→array conversion) or a typed ConfigError. Mirrors the
-// lookup-then-convert order of getArray()/lookupArray().
+// getArrayE is the array at path (with the S15 numeric-object→array
+// conversion), or a typed ConfigError.
 func (c *Config) getArrayE(path string) (*resolver.ArrayVal, error) {
 	v, err := c.lookupE(path)
 	if err != nil {
 		return nil, err
 	}
+	if _, kept := v.(*resolver.Kept); kept {
+		return nil, notResolvedError(path)
+	}
 	if obj, isObj := v.(*resolver.ObjectVal); isObj {
 		if converted, convOK := resolver.NumericObjectToArray(obj); convOK {
-			return converted, nil
+			v = converted
 		}
 	}
 	arr, ok := v.(*resolver.ArrayVal)
 	if !ok {
 		return nil, &ConfigError{Path: path, Message: fmt.Sprintf("expected array, got %T", v)}
+	}
+	if err := c.resolvedE(path, arr); err != nil {
+		return nil, err
 	}
 	return arr, nil
 }
@@ -273,17 +306,21 @@ func (c *Config) GetIntSliceE(path string) ([]int, error) {
 
 // GetConfigE returns the object at path as a *Config, or *ConfigError on
 // missing / unresolved / non-object. A null value folds into the non-object
-// error (parity with the GetConfig panic-getter); callers that need to
-// distinguish null from other non-object cases should use GetConfigOption,
-// which returns None on null.
+// error (parity with the GetConfig panic-getter).
 func (c *Config) GetConfigE(path string) (*Config, error) {
 	v, err := c.lookupE(path)
 	if err != nil {
 		return nil, err
 	}
+	if _, kept := v.(*resolver.Kept); kept {
+		return nil, notResolvedError(path)
+	}
 	obj, ok := v.(*resolver.ObjectVal)
 	if !ok {
 		return nil, &ConfigError{Path: path, Message: fmt.Sprintf("expected object, got %T", v)}
+	}
+	if err := c.resolvedE(path, obj); err != nil {
+		return nil, err
 	}
 	return newConfig(obj), nil
 }

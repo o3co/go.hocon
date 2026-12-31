@@ -10,6 +10,7 @@
 package resolver_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -311,9 +312,10 @@ func TestPackageParseErrorIncludesContext(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected resolve error from malformed package content, got nil")
 	}
-	// Error must mention the package identifier so the user knows which package failed.
-	if !strings.Contains(err.Error(), "github.com/example/lib") {
-		t.Errorf("expected error to mention package identifier, got: %v", err)
+	// The error names the package, so the user knows which one failed.
+	var re *resolver.ResolveError
+	if !errors.As(err, &re) || re.Kind != resolver.KindParse || re.FilePath != "package:github.com/example/lib:bad.conf" {
+		t.Errorf("expected a parse error that names the package, got: %#v", err)
 	}
 }
 
