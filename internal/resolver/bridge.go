@@ -91,7 +91,7 @@ func (k *Kept) val() {}
 // KeptWeight is the written-out weight of v (resolution-model §10.3): a
 // scalar 1 + ⌊UTF-8 bytes / 16⌋, a list 1 + its items, an object 1 + its
 // fields, a kept value 1 + its parts. An object a substitution returned
-// (§5.5) is weighed as the object it wraps.
+// (§5.5) is weighed as the object it wraps. It stops where window.Weigher does.
 func KeptWeight(v Val) int64 {
 	switch t := v.(type) {
 	case *Kept:
@@ -102,13 +102,13 @@ func KeptWeight(v Val) int64 {
 		}
 		n := int64(1)
 		for _, k := range t.keys {
-			n += KeptWeight(t.values[k])
+			n = window.AddWeight(n, KeptWeight(t.values[k]))
 		}
 		return n
 	case *ArrayVal:
 		n := int64(1)
 		for _, e := range t.Elements {
-			n += KeptWeight(e)
+			n = window.AddWeight(n, KeptWeight(e))
 		}
 		return n
 	case *ScalarVal:

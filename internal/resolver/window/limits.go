@@ -161,6 +161,10 @@ type Weigher struct{ memo map[uint64]int64 }
 
 const maxWeight = 1 << 61
 
+// AddWeight adds two written-out weights and stops at maxWeight, so that a sum
+// of any number of them does not overflow.
+func AddWeight(a, b int64) int64 { return min(a+b, maxWeight) }
+
 // scalarWeight is 1, plus 1 per 16 bytes of the text. A Go string is the
 // UTF-8 of the decoded text; it cannot hold an unpaired surrogate (the lexer
 // rejects one).
@@ -200,7 +204,7 @@ func (w *Weigher) Weight(v Val) int64 {
 	case *Partial:
 		parts = x.Stack
 	}
-	n := min(1+w.Sum(parts), maxWeight)
+	n := AddWeight(1, w.Sum(parts))
 	if w.memo == nil {
 		w.memo = map[uint64]int64{}
 	}
@@ -212,7 +216,7 @@ func (w *Weigher) Weight(v Val) int64 {
 func (w *Weigher) Sum(vs []Val) int64 {
 	var n int64
 	for _, v := range vs {
-		n = min(n+w.Weight(v), maxWeight)
+		n = AddWeight(n, w.Weight(v))
 	}
 	return n
 }
