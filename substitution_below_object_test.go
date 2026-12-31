@@ -30,6 +30,11 @@ func TestSubstitutionBelowLaterLines(t *testing.T) {
 		{"undefined", "b = ${?u}\nb.c = 1", `{"b":{"c":1},"x":{"k":1}}`},
 		// There is room for one value below: the object, not the undefined one.
 		{"undefined over an object", "b.a = 1\nb = ${?u}\nb.c = 1", `{"b":{"a":1,"c":1},"x":{"k":1}}`},
+		{"text and lists", "b = ${x}\nb { t = 10 s, l = [1, { z = 2 }] }\nb { d = 2 }", `{"b":{"d":2,"k":1,"l":[1,{"z":2}],"t":"10 s"},"x":{"k":1}}`},
+		{"text below", "b = 10 s\nb.c = 1\nb { d = 2 }", `{"b":{"c":1,"d":2},"x":{"k":1}}`},
+		{"a later list with a substitution", "b = ${?u}\nb { l = [${?u}, 3] }\nb { d = 2 }", `{"b":{"d":2,"l":[3]},"x":{"k":1}}`},
+		{"a later concatenation of objects", "b = ${?u}\nb { o = { p = 1 } { q = 2 } }\nb { d = 2 }", `{"b":{"d":2,"o":{"p":1,"q":2}},"x":{"k":1}}`},
+		{"a later key set twice", "b = ${?u}\nb { l = ${?u}, l = 3 }\nb { d = 2 }", `{"b":{"d":2,"l":3},"x":{"k":1}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := hocon.ParseString("x { k = 1 }\n" + tc.src)

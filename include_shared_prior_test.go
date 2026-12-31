@@ -17,6 +17,7 @@ func TestInclude_SharedPriorIsPrefixedOnce(t *testing.T) {
 		{"optional", "b = 1\na = [${?b}]\na = ${a}${a}\na = ${a} [2]\n", once},
 		{"required", "b = 1\na = [${b}]\na = ${a}${a}\na = ${a} [2]\n", once},
 		{"object in an array", "b = 1\na = [{ v = ${b} }]\na = ${a}${a}\na = ${a} [2]\n", `{"a":[{"v":1},{"v":1},2],"b":1}`},
+		{"an object used twice", "b = 1\na = { v = ${b} }\na = ${a} { w = 2 } ${a}\n", `{"a":{"v":1,"w":2},"b":1}`},
 		{"used once", "b = 1\na = [${b}]\na = ${a} [2]\n", `{"a":[1,2],"b":1}`},
 	}
 	for _, tc := range cases {
