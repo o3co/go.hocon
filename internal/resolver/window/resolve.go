@@ -20,10 +20,9 @@ package window
 // resolved field by field (§3.1), and a substitution resolves only the
 // ancestors on its path, each restricted to the next key (§3.3, §3.4).
 //
-// The §10.3 limits after a cycle break are not here (go-C): a document whose
-// region of a cycle break does unbounded work is not bounded yet. The depth
-// guard of go.hocon#233 (guard) is the one bound, against host stack
-// exhaustion, not a §10.3 limit.
+// Work is bounded in two places: limits.go counts what runs after a cycle
+// break (§10.3), and guard.go holds nesting against host stack exhaustion
+// (go.hocon#233).
 
 import (
 	"errors"
@@ -38,6 +37,9 @@ type Options struct {
 	LookupEnv func(string) (string, bool)
 	// AllowUnresolved keeps what cannot be resolved (§8.2).
 	AllowUnresolved bool
+	// Documents are the roots whose values the weight limit is sized by
+	// (§10.3), each counted on its own; nil for the resolved root alone.
+	Documents []Object
 	// OriginDescription prefixes error messages.
 	OriginDescription string
 }
@@ -96,14 +98,23 @@ type resolver struct {
 	active map[activeKey]bool
 	// §5.3 / §11 J7: > 0 while find walks a kept stack again; no full result
 	// answers a restricted request then.
-	raw   int
-	guard guard
+	raw    int
+	guard  guard
+	limits limits
 }
 
 // Resolve resolves root (§3.1). Under AllowUnresolved the result may hold
 // Unresolved values.
 func Resolve(root Object, opts Options) (Object, error) {
-	r := &resolver{
+	return newResolver(root, opts).resolveObj(root, RootView, nil)
+}
+
+func newResolver(root Object, opts Options) *resolver {
+	documents := opts.Documents
+	if documents == nil {
+		documents = []Object{root}
+	}
+	return &resolver{
 		root:        root,
 		opts:        opts,
 		memo:        newMemo(),
@@ -112,8 +123,14 @@ func Resolve(root Object, opts Options) (Object, error) {
 		interned:    map[string]*Stack{},
 		substituted: map[[2]uint64]*Substituted{},
 		active:      map[activeKey]bool{},
+		limits:      limits{documents: documents},
 	}
-	return r.resolveObj(root, RootView, nil)
+}
+
+// leave ends a substitution's frame.
+func (r *resolver) leave(marker activeKey) {
+	delete(r.active, marker)
+	r.limits.left(len(r.active))
 }
 
 // ---------------------------------------------------------- §3.2 stacks
@@ -581,6 +598,9 @@ func (r *resolver) resolveConcat(c *Concat, view *View) (Val, error) {
 			}
 			result = NewUnresolved(c, pieces, nil)
 		} else {
+			if err := r.limits.join(c, pieces); err != nil {
+				return nil, err
+			}
 			// No piece is kept unresolved, and at resolve time every pair of
 			// resolved pieces joins or raises (§1.3), so one remains.
 			joined, err := consolidate(pieces, false, c.Line, c.Col)
@@ -867,14 +887,20 @@ func (r *resolver) substitute(s *Subst, view *View, restrict *Rest) (Val, error)
 	if r.active[marker] {
 		return nil, &reEntry{kind: reMarker, marker: marker} // §6.2 (a)
 	}
+	if err := r.limits.lookup(s); err != nil {
+		return nil, err
+	}
 	r.active[marker] = true
 	mark := r.memo.mark()
 	cycleBreak := false
 	res, err := r.lookup(s, view, restrict, &mark)
+	if err == nil && restrict == nil {
+		err = r.limits.found(s, res)
+	}
 	if err != nil {
 		var re *reEntry
 		if !errors.As(err, &re) {
-			delete(r.active, marker)
+			r.leave(marker)
 			return nil, err
 		}
 		// Work done since the frame's mark is abandoned (§5.4), whether this
@@ -896,17 +922,20 @@ func (r *resolver) substitute(s *Subst, view *View, restrict *Rest) (Val, error)
 			// written in the entry the EMPTY stands under, else the outermost
 			// frame. No member caught it: an error.
 			if own || (re.empty != nil && re.empty.owned[s.id]) || len(r.active) == 1 {
-				delete(r.active, marker)
+				r.leave(marker)
 				return nil, r.cycleError(re.closing)
 			}
 			re.hops++
-			delete(r.active, marker)
+			r.leave(marker)
 			return nil, re
 		}
 		res = Missing
 		cycleBreak = re.kind == reMarker
+		if !selfReentry {
+			r.limits.broke()
+		}
 	}
-	delete(r.active, marker)
+	r.leave(marker)
 	if useRaw && (!IsMissing(res) || cycleBreak) {
 		r.memo.putRawSubst(rawKey, res)
 	}

@@ -18,6 +18,7 @@
 package hocon_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,71 +80,23 @@ func TestIssue218_UnbreakableCycleThroughPriors(t *testing.T) {
 	}
 }
 
-// TestIssue218_LargeRingIsNotExponential: a ring of optional keys written
-// twice. Cutting the cycle used to retry every key's saved prior, doubling the
-// work at each level (n=16 took about a minute); it must finish promptly.
-func TestIssue218_LargeRingIsNotExponential(t *testing.T) {
-	skipUntilGoC(t, "TestIssue218_LargeRingIsNotExponential")
-	const n = 40
-	var b strings.Builder
-	for pass := 0; pass < 2; pass++ {
+// TestIssue218_RingsAndWebsAreBounded: rings and webs of optional references
+// written twice, which ran for minutes or exhausted memory without a bound.
+// The interim guard's errors are gone; the limits after a cycle break
+// (resolution-model §10.3) decide, and give what the reference model gives.
+//
+// Dropped with the guard: the string ring beside a 10,000-item list. The
+// weight limit grows with the document and has no cap, so theoretically it
+// may build strings of about 1.6 GB there before it stops.
+func TestIssue218_RingsAndWebsAreBounded(t *testing.T) {
+	ring := func(n int, body string) string {
+		var b strings.Builder
 		for i := 0; i < n; i++ {
-			fmt.Fprintf(&b, "k%d = ${?k%d}\n", i, (i+1)%n)
+			fmt.Fprintf(&b, "a%d = "+body+"\n", i, (i+1)%n)
 		}
+		return b.String() + b.String()
 	}
-	done := make(chan string, 1)
-	go func() {
-		cfg, err := hocon.ParseString(b.String())
-		if err != nil {
-			done <- "error: " + err.Error()
-			return
-		}
-		got, _ := cfg.RenderJSONForTest()
-		done <- got
-	}()
-	select {
-	case got := <-done:
-		if got != `{}` {
-			t.Errorf("got %s, want {}", got)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("a 40-key ring written twice did not resolve within 20s")
-	}
-}
-
-// TestIssue218_DoublingRingsAreAnError: a ring of array or string
-// substitutions written twice doubles its value on every lap (a 12-key array
-// ring reached 3 GB). After a cut, every substitution result is charged as it
-// is produced, so it fails promptly instead of exhausting memory.
-func TestIssue218_DoublingRingsAreAnError(t *testing.T) {
-	skipUntilGoC(t, "TestIssue218_DoublingRingsAreAnError")
-	for name, elem := range map[string]string{
-		"array":  "[${?a%d}, ${?a%d}]",
-		"string": "${?a%d}${?a%d}x",
-	} {
-		t.Run(name, func(t *testing.T) {
-			const n = 16
-			var b strings.Builder
-			for pass := 0; pass < 2; pass++ {
-				for i := 0; i < n; i++ {
-					fmt.Fprintf(&b, "a%d = "+elem+"\n", i, (i+1)%n, (i+1)%n)
-				}
-			}
-			_, err := hocon.ParseString(b.String())
-			if err == nil || !strings.Contains(err.Error(), "resolved value too large") {
-				t.Errorf("expected the value budget error, got %v", err)
-			}
-		})
-	}
-}
-
-// TestIssue218_PostCutResourceBounds: a cut substitution resolves to nothing,
-// so a dense cycle (10 keys each referencing all 10, written twice)
-// re-explored subtrees for minutes without growing any value, and padding
-// inflated the value budget into hundreds of megabytes. Both aborted before
-// the guard; now they fail promptly.
-func TestIssue218_PostCutResourceBounds(t *testing.T) {
-	skipUntilGoC(t, "TestIssue218_PostCutResourceBounds")
+	once := func(twice string) string { return twice[:len(twice)/2] }
 	var dense strings.Builder
 	for i := 0; i < 10; i++ {
 		fmt.Fprintf(&dense, "k%d = ", i)
@@ -152,27 +105,29 @@ func TestIssue218_PostCutResourceBounds(t *testing.T) {
 		}
 		dense.WriteString("\n")
 	}
-	var ring strings.Builder
-	for i := 0; i < 16; i++ {
-		fmt.Fprintf(&ring, "a%d = ${?a%d}${?a%d}x\n", i, (i+1)%16, (i+1)%16)
-	}
-	pad := "pad = [" + strings.Repeat("1,", 9999) + "1]\n"
-	for name, tc := range map[string]struct{ src, want string }{
-		"dense cycle": {dense.String() + dense.String(), "too complex"},
-		// Whichever bound it reaches first (the work budget, in go).
-		"padded string ring": {pad + ring.String() + ring.String(), "too "},
+	for name, tc := range map[string]struct {
+		src     string
+		limited bool
+	}{
+		"plain ring, 8 keys":   {ring(8, "${?a%[2]d}"), false},
+		"plain ring, 40 keys":  {ring(40, "${?a%[2]d}"), true}, // {} under the interim guard
+		"the same, once":       {once(ring(40, "${?a%[2]d}")), false},
+		"string ring, 16 keys": {ring(16, "${?a%[2]d}${?a%[2]d}x"), true},
+		"array ring, 16 keys":  {ring(16, "[${?a%[2]d}, ${?a%[2]d}]"), false}, // an error under the interim guard
+		"array ring, 64 keys":  {ring(64, "[${?a%[2]d}, ${?a%[2]d}]"), true},
+		"dense web, 10 keys":   {dense.String() + dense.String(), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := hocon.ParseString(tc.src)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("expected %q, got %v", tc.want, err)
+			if tc.limited && !errors.Is(err, hocon.ErrResolutionLimit) || !tc.limited && err != nil {
+				t.Errorf("err = %v, want a resolution limit: %v", err, tc.limited)
 			}
 		})
 	}
 }
 
-// TestIssue218_ValueBudgetSparesAcyclicConfigs: the budget only applies after
-// a cut, so an exponential but acyclic chain of references still loads.
+// TestIssue218_ValueBudgetSparesAcyclicConfigs: the limits only apply after a
+// cycle break, so an exponential but acyclic chain of references still loads.
 func TestIssue218_ValueBudgetSparesAcyclicConfigs(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("a0 = { v = 1 }\n")

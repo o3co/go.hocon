@@ -15,9 +15,9 @@
 // cmd/hocon-json use it, and compare the category exactly.
 //
 // go.hocon raises an undefined substitution, a cycle, a concatenation of
-// mismatched kinds (Lightbend's WrongType), a §10.3 resolution limit and some
-// load-time failures all as a ResolveError, told apart by the message; an error
-// that matches none of them is None, which equals no expected category.
+// mismatched kinds (Lightbend's WrongType) and some load-time failures all as a
+// ResolveError, told apart by the message; an error that matches none of them
+// is None, which equals no expected category.
 package errcategory
 
 import (
@@ -62,10 +62,6 @@ func ByName(name string) (Category, bool) {
 // spec reference after it.
 const arrayAtRoot = "document has type array rather than object at file root"
 
-// LimitText is what the message of a §10.3 ResolutionLimit error must contain
-// (resolution-model §10.3 "The error"). go-C raises it; nothing does yet.
-const LimitText = "resolution limit exceeded after a cycle break"
-
 // loadTime are the starts of the ResolveErrors raised while loading an include:
 // §0's parse-error category covers load-time failures, a missing required
 // include among them.
@@ -87,6 +83,8 @@ func Of(err error) Category {
 		return None
 	case errors.Is(err, hocon.ErrNotResolved):
 		return NotResolved
+	case errors.Is(err, hocon.ErrResolutionLimit):
+		return ResolutionLimit
 	case errors.As(err, &pe):
 		// the top-level file that cannot be read is a ParseError too (Lightbend's IO)
 		return Parse
@@ -105,8 +103,6 @@ func Of(err error) Category {
 		case strings.HasPrefix(m, "cannot concatenate "),
 			strings.HasPrefix(m, "included file has array at file root"):
 			return Type
-		case strings.Contains(m, LimitText):
-			return ResolutionLimit
 		}
 		for _, p := range loadTime {
 			if strings.HasPrefix(m, p) {

@@ -34,7 +34,7 @@ type ObjectVal struct {
 	flag bool
 	// weight is the §10.3 written-out weight of a §5.5 result's base, when
 	// this object is one (KeptWeight); 0 otherwise.
-	weight int
+	weight int64
 }
 
 func (o *ObjectVal) val() {}

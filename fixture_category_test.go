@@ -120,7 +120,7 @@ func TestFixtureCategory(t *testing.T) {
 		{"getter, another type", getErr("a = 1", "a"), catType},
 		{"getter, missing key", getErr("a = 1", "b"), catNone},
 		{"getter, unresolved", getErr("a = ${m}", "a"), catNotResolved},
-		{"§10.3", &hocon.ResolveError{Message: "x: " + errcategory.LimitText + ": more than 100000 lookups"}, catResolutionLimit},
+		{"§10.3", &hocon.ResolveError{Message: "x", Cause: hocon.ErrResolutionLimit}, catResolutionLimit},
 		{"nesting depth (not a §10.3 limit)", &hocon.ResolveError{Message: "nesting too deep: x"}, catNone},
 		{"a variant of a pinned message", &hocon.ResolveError{Message: "circular reference detected, or a cycle"}, catNone},
 		// load-time failures: the parse-error category (resolution-model §0)

@@ -26,8 +26,10 @@ const (
 	// J7), or a pending merge next to a list (§8.2).
 	KindNotResolved
 	// KindDepth is the depth guard (guard.go): nesting the resolver will not
-	// follow. Not a §10.3 limit (go-C).
+	// follow. Not a §10.3 limit.
 	KindDepth
+	// KindLimit is a §10.3 limit after a cycle break (limits.go).
+	KindLimit
 )
 
 // Error is an error the resolver or the structure builder raises.
