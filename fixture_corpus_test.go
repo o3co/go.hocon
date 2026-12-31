@@ -173,10 +173,41 @@ func TestFixtureInventory(t *testing.T) {
 			t.Errorf("corpusGapsAwaitingXX[%s] lists %v, whose case is on disk now (the PR merged): remove them", g, published)
 		}
 	}
+	// The gaps of dedicated runners: a group with a dedicated runner, each key
+	// a case on disk (a typo or a removed case would otherwise skip forever as
+	// "not yet published").
+	for g, gaps := range dedicatedRunnerGaps {
+		if _, ok := dedicatedGroups[g]; !ok {
+			t.Errorf("dedicatedRunnerGaps lists %s, which has no dedicated runner", g)
+			continue
+		}
+		plan, err := planFixtureGroup(fixtureGroup{name: g, gaps: gaps})
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if len(plan.unpublished) > 0 {
+			t.Errorf("dedicatedRunnerGaps[%s] lists %v, which name no case on disk: remove them", g, plan.unpublished)
+		}
+	}
+	// A category gap is typed by the categories wanted and given
+	// (fixture-conventions "Semantics for conformance test runners"): each
+	// failErrorCategory gap has its pin.
+	for _, table := range []map[string]map[string]knownGap{corpusGaps, dedicatedRunnerGaps} {
+		for g, gaps := range table {
+			for k, gap := range gaps {
+				if slices.Contains(gap.kinds, failErrorCategory) && corpusGapPins[g][k] == "" {
+					t.Errorf("%s/%s: a failErrorCategory gap needs its pin in corpusGapPins (want X, got \"Y\")", g, k)
+				}
+			}
+		}
+	}
 	for g, pins := range corpusGapPins {
 		for k := range pins {
-			if _, ok := corpusGaps[g][k]; !ok {
-				t.Errorf("corpusGapPins[%s] pins %s, which corpusGaps does not list: remove the pin", g, k)
+			_, corpus := corpusGaps[g][k]
+			_, dedicated := dedicatedRunnerGaps[g][k]
+			if !corpus && !dedicated {
+				t.Errorf("corpusGapPins[%s] pins %s, which neither corpusGaps nor dedicatedRunnerGaps lists: remove the pin", g, k)
 			}
 		}
 	}
@@ -236,42 +267,30 @@ func TestXXCorpusFixtures(t *testing.T) {
 }
 
 // corpusGaps are the corpus cases go.hocon does not pass yet, by group: the
-// §10.3 limits go-C ports after the resolver window (goc_limits_test.go), and
-// a parser bug. The kind is the case's one outcome: failErrorExpected (an
-// .error case that loads), failStepError (a JSON case that fails to load) or
-// failJSON (it loads, to another value).
+// §10.3 limits go-C ports after the resolver window (goc_limits_test.go). The
+// kind is the case's one outcome: failErrorExpected (an .error case that
+// loads), failErrorCategory (it fails with another category; pinned to the pair
+// in corpusGapPins), failNotLimit (an o3co-limit case that fails with another
+// error), failStepError (a JSON case that fails to load) or failJSON (it loads,
+// to another value).
 var corpusGaps = map[string]map[string]knownGap{
 	"resolution-model": {
 		"rv142": {goCLimitsGap, []failureKind{failErrorExpected}},
 		"rv147": {goCLimitsGap, []failureKind{failErrorExpected}},
-		// rv148 and rv149 fail at parse, before resolution starts (xx.hocon#134),
-		// not for a window reason; pinned to that error (corpusGapPins).
-		"rv148": {xx134Gap, []failureKind{failStepError}},
-		"rv149": {xx134Gap, []failureKind{failNotLimit}},
 	},
 }
 
 // corpusGapPins are the exact errors some corpus gaps hold with, by group and
 // case ID: the gap holds only while its failure reports this error (pinVerdict),
 // so a case that starts failing with another error fails the run instead of
-// passing as the same gap. Every pin belongs to a corpusGaps entry
-// (TestFixtureInventory).
-var corpusGapPins = map[string]map[string]string{
-	"resolution-model": {
-		"rv148": xx134ParseError,
-		"rv149": xx134ParseError,
-	},
-}
+// passing as the same gap. Every pin belongs to a corpusGaps or
+// dedicatedRunnerGaps entry (TestFixtureInventory). None at present.
+var corpusGapPins = map[string]map[string]string{}
 
-// xx134ParseError is go.hocon's error on the valid surrogate-pair escape of
-// rv148 and rv149 (xx.hocon#134), up to the end of the error: the " (" is the
-// start of the runner's own note after it.
-const xx134ParseError = "at line 4, col 5: invalid unicode escape: surrogate codepoint ("
-
-const xx134Gap = "o3co/xx.hocon#134: go.hocon rejects a valid \\uXXXX surrogate-pair escape in a quoted " +
-	"string (ParseError \"invalid unicode escape: surrogate codepoint\") before resolution starts, so the " +
-	"o3co-limit case rv149 fails with that instead of its resolution-limit error, and rv148 does not load — " +
-	"a parser fix, not the window port"
+// dedicatedRunnerGaps are the known gaps of the groups with a dedicated runner
+// that passes them to runFixtureGroup, by group; corpusGapPins may pin them.
+// None at present.
+var dedicatedRunnerGaps = map[string]map[string]knownGap{}
 
 // TestInternalRunnerGroupSidecars runs the full sidecar check on the two
 // groups whose dedicated runner sits in an internal package and asserts only

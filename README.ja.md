@@ -432,17 +432,21 @@ Apple M4 Pro 上で `go test -bench`（Go 組み込みのベンチマーク）�
 
 ### HOCON 実装
 
-[gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v1.4.0** と 2026-10-16 に比較。
+[gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v1.5.0** と 2026-12-23 に比較。
 
-| 機能 | go.hocon | gurkankaymak/hocon v1.4.0 |
+| 機能 | go.hocon | gurkankaymak/hocon v1.5.0 |
 | --- | :---: | :---: |
 | 代入（`${path}`） | ✅ | ✅ |
 | オプショナル代入（`${?path}`） | ✅ | ✅ |
 | Include | ✅ | ✅ |
 | `include required(...)` / `file(...)` | ✅ | ✅ |
+| `include classpath(...)` | ❌（設計上の判断 — [既知の制限](#既知の制限) を参照。代わりに [`include package(...)`](#パッケージ-include-include-package)） | ✅（トップレベルのファイルのディレクトリを基準に解決。`ParseString` では作業ディレクトリ） |
+| `include url(...)` | ❌（設計上の判断 — [既知の制限](#既知の制限) を参照） | ❌ |
+| 循環 include の検出 | ✅ | ❌（循環を検査しない。再帰は "too many open files" エラーかスタックオーバーフローで止まる） |
+| ドキュメントのルートが配列（`[1, 2]`） | ❌（設計上の判断 — [既知の制限](#既知の制限) を参照） | ⚠️（`GetRoot()` が配列を返す。中の代入は解決されない） |
 | オブジェクト / 配列の連結 | ✅ | ✅ |
-| 型変換 | ✅ | ✅ |
-| Duration パース（`30s`、`5m`） | ✅ | ✅ |
+| 型変換 | ✅ | ⚠️（部分的: 文字列 ↔ 数値 / 真偽値は変換できるが、`1` のような整数は `GetFloat64E` が失敗し、`GetIntSliceE` は `"1"` を変換しない） |
+| Duration パース（`30s`、`5m`） | ✅ | ⚠️（クォートなしのリテラルのみ。クォートした `"30s"` や環境変数から来た値は `GetDurationE` が失敗） |
 | バイトサイズパース（`512MB`） | ✅ | ❌（文字列としてパース） |
 | `+=` 追記 | ✅ | ✅ |
 | 構造体 Unmarshal | ✅ | ❌ |
@@ -450,6 +454,9 @@ Apple M4 Pro 上で `go test -bench`（Go 組み込みのベンチマーク）�
 | 環境変数フォールバック | ✅ | ✅ |
 | 遅延解決（parse / withFallback / resolve） | ✅（v1.4.0 から） | ✅（v1.3.0 から） |
 | `FromMap` / `Empty` | ✅（v1.4.0 から） | ⚠️（型付きの `Object{…}.ToConfig()`。`map[string]any` は不可） |
+| 最低 Go バージョン（`go.mod`） | 1.23 | 1.17 |
+
+gurkankaymak/hocon v1.5.0 はオブジェクトのキーを Go のランダムな map 順で解決するため、同じ入力でも結果が変わることがあります。たとえば `foo.a = ${?foo.a}bar` の次の行に `foo.b = ${foo.a}` を書くと、パースに成功する実行と `detected substitution cycle` で失敗する実行があります（2026-12-23 に Go 1.27 で計測した失敗率はおよそ 5〜8 回に 1 回。率は Go ツールチェーンの map 実装に依存します）。
 
 ### 設定フレームワーク
 
@@ -607,7 +614,8 @@ if err := conf.Unmarshal(&app); err != nil {
 ## 既知の制限
 
 - **`include url(...)`** は非対応です。リモート設定の取得はこのパーサーの対象外です。アプリケーションの HTTP クライアントで取得し、内容を `ParseString()` に渡してください。
-- **`include classpath(...)`** は非対応です。JVM 固有の include 形式で、Java ランタイム以外に相当するものがありません。
+- **`include classpath(...)`** は非対応です。JVM 固有の include 形式で、go.hocon では同じ目的に [`include package(...)`](#パッケージ-include-include-package) を使います。
+- **ルートが配列のドキュメント**（`[1, 2]`）はパースできますが、Lightbend のオブジェクトをルートとする Config API と同じく `ConfigError` で拒否します。配列はオブジェクトで包んでください（`items = [1, 2]`）。
 - **監視 / リロードなし** — 設定はロード時にパースします。ライブリロードが必要なら、変更時に `ParseString()` / `ParseFile()` を呼び直してください。
 - **ストリーミングパーサーなし** — 入力全体をメモリに読み込みます。
 
