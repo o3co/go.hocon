@@ -562,7 +562,7 @@ func (in *includer) loadFile(path string, required bool, level int) (window.Obje
 	if filepath.Ext(path) == ".properties" {
 		props, err := properties.Parse(string(data))
 		if err != nil {
-			return nil, &ResolveError{Message: "cannot parse include file: " + err.Error(), FilePath: path}
+			return nil, &ResolveError{Message: "cannot parse include file: " + err.Error(), FilePath: path, Kind: KindParse}
 		}
 		for key := range props {
 			// Each segment before the last implies an object.
@@ -573,15 +573,8 @@ func (in *includer) loadFile(path string, required bool, level int) (window.Obje
 		}
 		return TreeFromObject(propsToObjectVal(props)).root, nil
 	}
-	ast, err := parser.ParseBytes(data)
+	ast, err := parseIncluded(data, path)
 	if err != nil {
-		if errors.Is(err, parser.ErrArrayAtRoot) {
-			return nil, &ResolveError{
-				Message:  "included file has array at file root — an included file must contain an object, not an array (HOCON.md L993-994)",
-				FilePath: path,
-				Cause:    err,
-			}
-		}
 		return nil, err
 	}
 	child := &includer{opts: in.opts, stack: in.stack}
@@ -592,6 +585,28 @@ func (in *includer) loadFile(path string, required bool, level int) (window.Obje
 	}
 	window.Freeze(obj)
 	return obj, nil
+}
+
+// parseIncluded parses an included document. An error names the document it is
+// in and keeps its position there; the parser's own type stays inside.
+func parseIncluded(data []byte, path string) (*parser.ObjectNode, error) {
+	ast, err := parser.ParseBytes(data)
+	if err == nil {
+		return ast, nil
+	}
+	if errors.Is(err, parser.ErrArrayAtRoot) {
+		return nil, &ResolveError{
+			Message:  "included file has array at file root — an included file must contain an object, not an array (HOCON.md L993-994)",
+			FilePath: path,
+			Cause:    err,
+		}
+	}
+	out := &ResolveError{Message: err.Error(), FilePath: path, Kind: KindParse}
+	var pe *parser.Error
+	if errors.As(err, &pe) {
+		out.Message, out.Line, out.Col = pe.Message, pe.Line, pe.Col
+	}
+	return nil, out
 }
 
 // loadPackage resolves a package(...) include (E11) through PackageLookup. A
@@ -614,16 +629,9 @@ func (in *includer) loadPackage(identifier, file string, level int) (window.Obje
 		return nil, &ResolveError{Message: fmt.Sprintf("package(%q, %q): %s", identifier, file, err.Error()), Cause: err}
 	}
 	virtualPath := fmt.Sprintf("package:%s:%s", identifier, file)
-	ast, err := parser.ParseBytes(content)
+	ast, err := parseIncluded(content, virtualPath)
 	if err != nil {
-		if errors.Is(err, parser.ErrArrayAtRoot) {
-			return nil, &ResolveError{
-				Message:  "included file has array at file root — an included file must contain an object, not an array (HOCON.md L993-994)",
-				FilePath: virtualPath,
-				Cause:    err,
-			}
-		}
-		return nil, &ResolveError{Message: fmt.Sprintf("in %s: %s", virtualPath, err.Error()), FilePath: virtualPath, Cause: err}
+		return nil, err
 	}
 	// Nested file includes in package content resolve against the parent's
 	// BaseDir.

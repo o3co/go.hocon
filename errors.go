@@ -27,6 +27,9 @@ func (e *ParseError) Error() string {
 	if src == "" {
 		src = e.OriginDescription
 	}
+	if src != "" && e.Line == 0 {
+		return fmt.Sprintf("parse error in %s: %s", src, e.Message)
+	}
 	if src != "" {
 		return fmt.Sprintf("parse error in %s at line %d, col %d: %s", src, e.Line, e.Col, e.Message)
 	}
