@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.5] - 2027-01-01
+
+**Patch.** Some configs silently got a wrong value: most notably, what `b =
+${x}` gives was lost when a later line such as `b.c = 1` added to `b`. If
+that `${x}` has no value, such a config now fails, as in Lightbend, instead
+of loading without it. Not all such cases are fixed: other merges of three
+or more values can still lose the lowest
+([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)). No API is
+added. The adapters module is unchanged and stays at `adapters/v1.14.0`.
+
 ### Fixed — `b = ${x}` was lost when a later line added to `b`
 
 - With `x = { k = 1 }`, the lines `b = ${x}` and `b.c = 1` gave `{ c = 1 }`:
@@ -1398,7 +1408,8 @@ A subset of these fixes change observable runtime behavior. The most likely user
 - README in English and Japanese.
 - Apache 2.0 LICENSE.
 
-[Unreleased]: https://github.com/o3co/go.hocon/compare/v1.14.4...HEAD
+[Unreleased]: https://github.com/o3co/go.hocon/compare/v1.14.5...HEAD
+[1.14.5]: https://github.com/o3co/go.hocon/compare/v1.14.4...v1.14.5
 [1.14.4]: https://github.com/o3co/go.hocon/compare/v1.14.3...v1.14.4
 [1.14.3]: https://github.com/o3co/go.hocon/compare/v1.14.2...v1.14.3
 [1.14.2]: https://github.com/o3co/go.hocon/compare/v1.14.1...v1.14.2
