@@ -57,6 +57,7 @@ import (
 	"github.com/goccy/go-yaml/token"
 	"github.com/o3co/go.hocon"
 	"github.com/o3co/go.hocon/adapters/internal/bom"
+	"github.com/o3co/go.hocon/adapters/internal/depth"
 	"github.com/o3co/go.hocon/adapters/internal/keypath"
 	"github.com/o3co/go.hocon/adapters/internal/tree"
 )
@@ -125,7 +126,13 @@ func FromValue(doc any, originDescription string) (*hocon.Config, error) {
 // happened to reach first would make the *message* vary run to run even though
 // the outcome (an error) does not. err sorts what it found and reports the
 // same one every time.
-type normalizer struct{ issues []issue }
+//
+// Nesting past depth.MaxNesting is the exception. It ends the walk at once: a
+// caller's tree may contain itself, and going on would never finish.
+type normalizer struct {
+	issues  []issue
+	tooDeep error
+}
 
 type issue struct {
 	path string // rendered location, e.g. db.ports."1"
@@ -145,6 +152,9 @@ func (n *normalizer) add(path []string, seg, msg string) {
 }
 
 func (n *normalizer) err() error {
+	if n.tooDeep != nil {
+		return n.tooDeep
+	}
 	if len(n.issues) == 0 {
 		return nil
 	}
@@ -163,6 +173,7 @@ func (n *normalizer) err() error {
 }
 
 // walk normalizes v, which sits at path, recording any key problems it meets.
+// len(path) is v's nesting depth.
 //
 // Three map shapes reach here: the map[any]any of the yaml.v2 era, plain
 // map[string]any (what goccy produces, and what most libraries produce), and
@@ -170,6 +181,12 @@ func (n *normalizer) err() error {
 // what this catches is a collision the *caller* built; the document itself is
 // checked before it is decoded, in keys.go.
 func (n *normalizer) walk(v any, path []string) any {
+	switch v.(type) {
+	case map[any]any, map[string]any, []any:
+		if n.tooDeep = depth.CheckNesting(len(path)); n.tooDeep != nil {
+			return nil
+		}
+	}
 	switch x := v.(type) {
 	case map[any]any:
 		out := make(map[string]any, len(x))
@@ -188,6 +205,9 @@ func (n *normalizer) walk(v any, path []string) any {
 			}
 			seen[ks] = k
 			out[ks] = n.walk(x[k], sub(path, ks))
+			if n.tooDeep != nil {
+				return nil
+			}
 		}
 		return out
 	case map[string]any:
@@ -195,12 +215,18 @@ func (n *normalizer) walk(v any, path []string) any {
 		for k, e := range x {
 			// Distinct strings by construction, so no collision is possible.
 			out[k] = n.walk(e, sub(path, k))
+			if n.tooDeep != nil {
+				return nil
+			}
 		}
 		return out
 	case []any:
 		out := make([]any, len(x))
 		for i, e := range x {
 			out[i] = n.walk(e, sub(path, strconv.Itoa(i)))
+			if n.tooDeep != nil {
+				return nil
+			}
 		}
 		return out
 	}

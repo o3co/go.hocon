@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/o3co/go.hocon/adapters/internal/depth"
 )
 
 // ScalarFunc converts one decoded leaf into a value hocon.FromMap accepts:
@@ -41,9 +43,13 @@ func Object(doc any, scalar ScalarFunc) (map[string]any, error) {
 	return out.(map[string]any), nil
 }
 
+// convert rebuilds v, which sits at path; len(path) is its nesting depth.
 func convert(v any, scalar ScalarFunc, path []string) (any, error) {
 	switch x := v.(type) {
 	case map[string]any:
+		if err := depth.CheckNesting(len(path)); err != nil {
+			return nil, err
+		}
 		out := make(map[string]any, len(x))
 		for k, e := range x {
 			ev, err := convert(e, scalar, descend(path, k))
@@ -54,6 +60,9 @@ func convert(v any, scalar ScalarFunc, path []string) (any, error) {
 		}
 		return out, nil
 	case []any:
+		if err := depth.CheckNesting(len(path)); err != nil {
+			return nil, err
+		}
 		out := make([]any, len(x))
 		for i, e := range x {
 			ev, err := convert(e, scalar, descend(path, "["+strconv.Itoa(i)+"]"))
