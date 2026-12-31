@@ -144,8 +144,8 @@ type parser struct {
 	lexErr  error // first TokenError the lexer produced; see Parse
 	// depth is the nesting depth of the value being parsed (MaxNestingDepth).
 	depth int
-	// parens are the parentheses in the unquoted tokens consumed since
-	// parseInclude last reset it.
+	// parens are the first three parentheses in the unquoted tokens consumed
+	// since parseInclude last reset it; an include opens at most two.
 	parens string
 }
 
@@ -168,6 +168,9 @@ func (p *parser) leave(levels int) {
 func (p *parser) advance() {
 	if p.current.Type == lexer.TokenString && !p.current.IsQuoted {
 		for _, c := range p.current.Value {
+			if len(p.parens) == 3 {
+				break
+			}
 			if c == '(' || c == ')' {
 				p.parens += string(c)
 			}
