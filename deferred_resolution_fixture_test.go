@@ -60,14 +60,6 @@ var errorContainsSkip = map[string]string{
 // is "not yet published": reported as a skip, neither a pass nor a fail. It
 // becomes an ordinary typed gap once `make testdata` fetches the fixture.
 var drKnownGaps = map[string]knownGap{
-	// Getters on a kept result (resolution-model §8.2): what the resolver
-	// keeps it now keeps as the window does, but a getter there does not
-	// answer yet as §8.2 says.
-	"dr50": {drGetterGap, []failureKind{failGetter}},
-	"dr54": {drGetterGap, []failureKind{failGetter, failIntGetter, failIntDecode}},
-	"dr56": {drGetterGap, []failureKind{failGetter, failIntGetter, failIntDecode}},
-	"dr57": {drGetterGap, []failureKind{failGetter, failIntGetter, failIntDecode}},
-	"dr61": {drGetterGap, []failureKind{failGetter}},
 	// Number strings read through the typed number getters and the typed
 	// decode (xx.hocon#172). Where go differs from Lightbend's reading,
 	// go.hocon#243 ports it: the integer getter rejects the whole-valued "1.0"
@@ -98,9 +90,6 @@ var drGapPins = map[string]string{}
 const goWindowPortGap = "go.hocon#243: pending go window port"
 
 const xx171Gap = "pending xx.hocon#171"
-
-const drGetterGap = "pending go-B's getter contract (resolution-model §8.2): a getter on a " +
-	"result that keeps unresolved values does not yet answer as the reference model does"
 
 func TestDeferredResolutionFixtures(t *testing.T) {
 	// The guard: a missing or empty fetch fails here. runDRFixtures itself
@@ -785,6 +774,14 @@ func runGetter(t scenarioT, id string, cfg *hocon.Config, g yamlscenario.GetterA
 	}
 	switch g.ExpectError {
 	case "", "NotResolved":
+	case "Missing":
+		// No value there (Lightbend's ConfigException.Missing), below a null
+		// too (o3co/xx.hocon#191).
+		var ce *hocon.ConfigError
+		if _, err := cfg.GetStringE(g.Path); !errors.As(err, &ce) || ce.Message != "key not found" {
+			reportFailure(t, failGetter, "scenario %s getter %q: want a missing key, got %v", id, g.Path, err)
+		}
+		return
 	case "TypeError":
 		// The string getter raises WrongType on a value of another type,
 		// resolved or not (Lightbend's ConfigException.WrongType): a type

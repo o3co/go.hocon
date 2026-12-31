@@ -526,7 +526,7 @@ func corpusGetter(cfg *hocon.Config, path string) (any, error) {
 			return jsonObject{{Key: "error", Value: "NotResolved"}}, nil
 		case errors.As(err, &ce) && ce.Message == "key not found":
 			return jsonObject{{Key: "missing", Value: true}}, nil
-		case errors.As(err, &ce) && strings.HasPrefix(ce.Message, "expected scalar, got "):
+		case categoryOf(err) == catType:
 			return jsonObject{{Key: "error", Value: "TypeError"}}, nil
 		}
 		return nil, err
@@ -671,37 +671,13 @@ func corpusFailingDigest(recs []corpusRecord, results [][]corpusFailure) string 
 // mixed), each with exactly its kinds (record gaps win over a family gap).
 var corpusRecordGaps = map[string]knownGap{}
 
-// corpusFamilyGaps, by set and family.
-//
-// The table is what the window port (go-B, o3co/xx.hocon#67) has left: the
-// resolver resolves every record as the reference model does, and the only
-// failures left are the getters on a kept result (§8.2's getter contract),
-// which the port's getter commit closes. Each entry: every kind the family's
-// failing records fail with, how many fail, and the digest of which fail
-// with which kinds (corpusFailingDigest).
-var corpusFamilyGaps = map[string]corpusFamilyGap{
-	"concat-join-set/kept":              {knownGap{corpusGetterGap, []failureKind{failGetter}}, 741, "2d7db5057a5b44c9", false},
-	"concat-join-set/lookback":          {knownGap{corpusGetterGap, []failureKind{failGetter}}, 125, "511d707e79ca478e", false},
-	"concat-join-set/precedence":        {knownGap{corpusGetterGap, []failureKind{failGetter}}, 15, "04d6b8f704ed0ac1", false},
-	"concat-join-set/restriction":       {knownGap{corpusGetterGap, []failureKind{failGetter}}, 14, "db020292a62154ec", false},
-	"concat-join-set/rule0":             {knownGap{corpusGetterGap, []failureKind{failGetter}}, 3, "e55921b49025d3ab", false},
-	"sibling-set/i1-lazy-merge":         {knownGap{corpusGetterGap, []failureKind{failGetter}}, 58, "3384e8a250eb3cd2", false},
-	"sibling-set/i10-deep-path":         {knownGap{corpusGetterGap, []failureKind{failGetter}}, 131, "a71a553a28c57f4c", false},
-	"sibling-set/i2-restricted-overlay": {knownGap{corpusGetterGap, []failureKind{failGetter}}, 89, "fed644e9a5608db5", false},
-	"sibling-set/i3-look-back":          {knownGap{corpusGetterGap, []failureKind{failGetter}}, 70, "28361f34b4e0d6b6", false},
-	"sibling-set/i4-memo-journal":       {knownGap{corpusGetterGap, []failureKind{failGetter}}, 86, "3983e44d10720855", false},
-	"sibling-set/i5-patch":              {knownGap{corpusGetterGap, []failureKind{failGetter}}, 111, "d78b5ac13bef9fb2", false},
-	"sibling-set/i6-overlay-keys":       {knownGap{corpusGetterGap, []failureKind{failGetter}}, 57, "ded3dea565bd6f22", false},
-	"sibling-set/i7-carries":            {knownGap{corpusGetterGap, []failureKind{failGetter}}, 55, "ecaa4f7a2e1df075", false},
-	"sibling-set/i8-parse-writes":       {knownGap{corpusGetterGap, []failureKind{failGetter}}, 39, "991c043160a846e0", false},
-	"sibling-set/i9-self-fold":          {knownGap{corpusGetterGap, []failureKind{failGetter}}, 186, "1902c46cea49e831", false},
-	"sibling-set/j10-document-list":     {knownGap{corpusGetterGap, []failureKind{failGetter}}, 346, "573bdec22bd7b486", false},
-	"sibling-set/ts249":                 {knownGap{corpusGetterGap, []failureKind{failGetter}}, 1570, "884c05b1760ef38f", false},
-}
-
-// corpusGetterGap: a getter on a kept result does not answer as §8.2 says yet.
-const corpusGetterGap = "pending go-B's getter contract (docs/resolution-model.md §8.2): a getter on a " +
-	"result that keeps unresolved values does not yet answer as the reference model does"
+// corpusFamilyGaps, by set and family. None: since the resolver window
+// (o3co/xx.hocon#67) go.hocon gives every record's outcome, kept form, weight
+// and getters. The records §10.3's limits decide are in the go-C table
+// (goc_limits_test.go). An entry pins every kind the family's failing records
+// fail with, how many fail, and the digest of which fail with which kinds
+// (corpusFailingDigest).
+var corpusFamilyGaps = map[string]corpusFamilyGap{}
 
 func kindSet(fs []corpusFailure) map[failureKind]bool {
 	s := map[failureKind]bool{}

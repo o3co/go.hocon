@@ -101,8 +101,9 @@ func panicConfig(path, msg string) {
 }
 
 // ErrNotResolved is the sentinel returned (wrapped) when a getter is called on
-// a Config path whose value (or any transitive parent) contains an unresolved
-// substitution placeholder.  E12 § "Getters on unresolved Config" pins this
-// as a MUST.  Wrap via fmt.Errorf("...: %w", ErrNotResolved, ...) so callers
+// a Config path whose value holds an unresolved substitution, or where one may
+// still decide what is there. An unresolved sibling does not matter, and a
+// value of the wrong type is a type error first. E12
+// § "Getters on unresolved Config" pins this as a MUST.  Wrap via fmt.Errorf("...: %w", ErrNotResolved, ...) so callers
 // can use errors.Is(err, hocon.ErrNotResolved).
 var ErrNotResolved = errors.New("config: value is not resolved (call Resolve() first)")
