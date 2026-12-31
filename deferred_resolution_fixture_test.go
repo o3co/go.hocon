@@ -577,7 +577,7 @@ func validateError(t scenarioT, id string, sc yamlscenario.Scenario, stepErrors 
 	if isRunnerError(firstErr) {
 		t.Fatalf("scenario %s: runner error at step %d: %v", id, idx, firstErr)
 	}
-	if sc.Expect.ErrorAt != nil && idx != *sc.Expect.ErrorAt {
+	if sc.Expect.ErrorAt != nil && yamlscenario.Int(idx) != *sc.Expect.ErrorAt {
 		t.Errorf("scenario %s: errorAt = %d, want %d (err=%v)", id, idx, *sc.Expect.ErrorAt, firstErr)
 	}
 	// The category is compared exactly, through the one mapping

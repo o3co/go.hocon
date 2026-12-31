@@ -235,7 +235,7 @@ type Expect struct {
 	JSON          string         `yaml:"json,omitempty"`
 	IsResolved    *bool          `yaml:"isResolved,omitempty"`
 	Getter        []GetterAssert `yaml:"getter,omitempty"`
-	ErrorAt       *int           `yaml:"errorAt,omitempty"`
+	ErrorAt       *Int           `yaml:"errorAt,omitempty"`
 	ErrorCategory string         `yaml:"errorCategory,omitempty"`
 	ErrorContains string         `yaml:"errorContains,omitempty"`
 }
