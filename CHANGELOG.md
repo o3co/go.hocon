@@ -148,6 +148,13 @@ cannot be followed):
   fallback cannot change it: with `k = ${m}`, `k = { x = 1 }`, `k.x` is `1`,
   and `k.y` wraps `ErrNotResolved`.
 
+### Changed — **BREAKING**: a syntax error in an included document is a `*ParseError` ([#236](https://github.com/o3co/go.hocon/issues/236))
+
+The error names the included file in `FilePath`, with the line and column
+there (a `.properties` file: no position). For a file it was an internal type that `errors.As` could not match,
+without the file name. For a `.properties` file and for a
+`package(...)` include it was a `*ResolveError`; match `*ParseError` instead.
+
 ### Fixed — a surrogate-pair escape in a quoted string is one character ([xx.hocon#134](https://github.com/o3co/xx.hocon/issues/134))
 
 - `"\uD83D\uDE00"` is now U+1F600, as in JSON and Lightbend, in values,

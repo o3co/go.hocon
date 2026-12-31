@@ -25,7 +25,6 @@ import (
 	"strings"
 
 	hocon "github.com/o3co/go.hocon"
-	"github.com/o3co/go.hocon/internal/parser"
 )
 
 // Category is an error category of the fixtures.
@@ -75,7 +74,6 @@ var loadTime = []string{
 // scenario returns.
 func Of(err error) Category {
 	var pe *hocon.ParseError
-	var ppe *parser.Error
 	var re *hocon.ResolveError
 	var ce *hocon.ConfigError
 	switch {
@@ -87,10 +85,6 @@ func Of(err error) Category {
 		return ResolutionLimit
 	case errors.As(err, &pe):
 		// the top-level file that cannot be read is a ParseError too (Lightbend's IO)
-		return Parse
-	case errors.As(err, &ppe):
-		// a syntax error in an included file: the parser's own error, returned
-		// as is or as the Cause of a package include's ResolveError
 		return Parse
 	case errors.As(err, &re):
 		m := re.Message
