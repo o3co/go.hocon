@@ -51,3 +51,41 @@ func CheckNesting(depth int) error {
 	}
 	return nil
 }
+
+// CheckTree returns an error when an object or array in v, a decoded document,
+// is over MaxNesting. It copies nothing, so it is safe to run first on a tree
+// that contains itself.
+func CheckTree(v any) error { return checkTree(v, 0) }
+
+func checkTree(v any, depth int) error {
+	switch x := v.(type) {
+	case map[string]any:
+		if err := CheckNesting(depth); err != nil {
+			return err
+		}
+		for _, e := range x {
+			if err := checkTree(e, depth+1); err != nil {
+				return err
+			}
+		}
+	case map[any]any:
+		if err := CheckNesting(depth); err != nil {
+			return err
+		}
+		for _, e := range x {
+			if err := checkTree(e, depth+1); err != nil {
+				return err
+			}
+		}
+	case []any:
+		if err := CheckNesting(depth); err != nil {
+			return err
+		}
+		for _, e := range x {
+			if err := checkTree(e, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

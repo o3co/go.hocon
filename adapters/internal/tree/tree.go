@@ -36,6 +36,10 @@ func Object(doc any, scalar ScalarFunc) (map[string]any, error) {
 	if !ok {
 		return nil, fmt.Errorf("document root is %s, but a config root must be an object (spec F0.3)", describe(doc))
 	}
+	// Before convert, which copies the path at every level.
+	if err := depth.CheckTree(m); err != nil {
+		return nil, err
+	}
 	out, err := convert(m, scalar, nil)
 	if err != nil {
 		return nil, err
@@ -43,13 +47,9 @@ func Object(doc any, scalar ScalarFunc) (map[string]any, error) {
 	return out.(map[string]any), nil
 }
 
-// convert rebuilds v, which sits at path; len(path) is its nesting depth.
 func convert(v any, scalar ScalarFunc, path []string) (any, error) {
 	switch x := v.(type) {
 	case map[string]any:
-		if err := depth.CheckNesting(len(path)); err != nil {
-			return nil, err
-		}
 		out := make(map[string]any, len(x))
 		for k, e := range x {
 			ev, err := convert(e, scalar, descend(path, k))
@@ -60,9 +60,6 @@ func convert(v any, scalar ScalarFunc, path []string) (any, error) {
 		}
 		return out, nil
 	case []any:
-		if err := depth.CheckNesting(len(path)); err != nil {
-			return nil, err
-		}
 		out := make([]any, len(x))
 		for i, e := range x {
 			ev, err := convert(e, scalar, descend(path, "["+strconv.Itoa(i)+"]"))

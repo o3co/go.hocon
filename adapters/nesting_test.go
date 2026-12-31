@@ -74,12 +74,15 @@ func TestNestingLimitYAMLFromValue(t *testing.T) {
 		t.Errorf("at the limit: %v", err)
 	}
 	self := map[any]any{}
-	wide := make([]any, 10_000)
-	for i := range wide {
-		wide[i] = self
-	}
-	self["a"], self["b"] = self, wide
-	for name, doc := range map[string]any{"over the limit": nested(maxNesting + 1), "contains itself": self} {
+	self["a"], self["b"] = self, []any{self}
+	// Copying a level at a time would take 5,000 times this.
+	wide := make([]any, 100_000)
+	wide[len(wide)-1] = wide
+	for name, doc := range map[string]any{
+		"over the limit":         nested(maxNesting + 1),
+		"contains itself":        self,
+		"contains a wide itself": map[string]any{"a": wide},
+	} {
 		_, err := yaml.FromValue(doc, "injected")
 		if err == nil || !strings.Contains(err.Error(), "nesting too deep") {
 			t.Errorf("%s: err = %v, want the nesting error", name, err)
