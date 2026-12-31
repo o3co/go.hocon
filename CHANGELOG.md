@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — `b = ${x}` was lost when a later line added to `b`
+
+- With `x = { k = 1 }`, the lines `b = ${x}` and `b.c = 1` gave `{ c = 1 }`:
+  a dotted key replaced the substitution. `k` is now there too, as it already
+  was for `b { c = 1 }`. It also stays when more lines without substitutions
+  follow (`b.d = 2`, `b { d = 2 }`). Other merges of three or more values can
+  still lose the lowest
+  ([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)).
+- `WithFallback` on an unresolved receiver with `b = ${x}` and `b { c = 1 }`
+  dropped the fallback's object `b`; its keys are now merged in.
+- If that `${x}` has no value, resolving now fails with a `*ResolveError`,
+  where the dotted key used to hide it.
+
+### Fixed — a value could be missing when its file was included under a key
+
+- With `b = 1`, `a = [${?b}]`, `a = ${a}${a}`, `a = ${a} [2]` in the included
+  file, `a` was `[2]`; it is now `[1, 1, 2]`, as without the include. A
+  previous value used twice had the include's key put before its paths twice
+  (`${?w.w.b}`), so an optional substitution in it was dropped and a required
+  one was an error.
+
 ## [1.14.4] - 2026-11-30
 
 **Patch.** A value nested more than 5,000 levels deep now fails with a
