@@ -9,6 +9,7 @@
 package hocon_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -211,6 +212,28 @@ func TestDeferredResolutionIntAlias(t *testing.T) {
 	}
 	if got := sc.Expect.Getter[1].ExpectArray; len(got) != 2 || got[0] != 1 || got[1] != 2 {
 		t.Fatalf("expectArray = %v, want [1 2]", got)
+	}
+}
+
+// errorAt is an integer as written: a value yaml.v3 would convert to one is a
+// decode error, not a different step (go.hocon#249).
+func TestDeferredResolutionErrorAtIsAnInteger(t *testing.T) {
+	decode := func(errorAt string) (yamlscenario.Scenario, error) {
+		return yamlscenario.Decode([]byte("description: x\nexpect:\n  outcome: error\n  errorAt: " + errorAt + "\n  errorCategory: resolve\n"))
+	}
+	for _, v := range []string{"0", "1"} {
+		sc, err := decode(v)
+		if err != nil {
+			t.Fatalf("errorAt: %s: %v", v, err)
+		}
+		if got := fmt.Sprint(*sc.Expect.ErrorAt); got != v {
+			t.Errorf("errorAt: %s decoded as %s", v, got)
+		}
+	}
+	for _, v := range []string{"1.9", "1.0", "1e0", `"1"`, "true", "[1]", "null", ""} {
+		if sc, err := decode(v); err == nil {
+			t.Errorf("errorAt: %s decoded as %d, want an error", v, *sc.Expect.ErrorAt)
+		}
 	}
 }
 
