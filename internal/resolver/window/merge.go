@@ -857,6 +857,18 @@ func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) 
 		}
 		right, rl, rLst, rObj = conv, conv, true, false
 	}
+	if lObj && rObj && atParse && len(builder) > 1 && !isPending(builder[len(builder)-2]) {
+		// left waits to be converted (rule 0), as does any object before it:
+		// right will meet a list too, so it does not merge into left.
+		if indexKeyWithStack(ro) {
+			return append(builder, right), nil
+		}
+		conv := numericObjToList(ro, false)
+		if conv == nil {
+			return nil, sameKindError(builder[len(builder)-2], right, line, col)
+		}
+		return append(builder, conv), nil
+	}
 	if lObj && rObj { // rule 1: the right piece on top
 		st := fallback([]Val{right}, []Val{left}, !atParse, false)
 		builder[len(builder)-1] = st[0]
