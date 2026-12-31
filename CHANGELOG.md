@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — a value could be missing when its file was included under a key
+
+- With `b = 1`, `a = [${?b}]`, `a = ${a}${a}`, `a = ${a} [2]` in the included
+  file, `a` was `[2]`; it is now `[1, 1, 2]`, as without the include. A
+  previous value used twice had the include's key put before its paths twice
+  (`${?w.w.b}`), so an optional substitution in it was dropped and a required
+  one was an error.
+
 ## [1.14.4] - 2026-11-30
 
 **Patch.** A value nested more than 5,000 levels deep now fails with a

@@ -2146,15 +2146,27 @@ func (r *resolver) resolveInclude(inc *parser.IncludeNode, pathPrefix []string) 
 // any substPlaceholder paths, recording prefixLen so the resolver can fall
 // back to the original (non-relativized) path if the relativized one is not found.
 func relativizeVals(obj *ObjectVal, prefixSegments []string) {
+	relativizeObject(obj, prefixSegments, make(map[Val]bool))
+}
+
+// relativizeObject does the work of relativizeVals. Objects and arrays are
+// rewritten in place, and a prior value used twice (`a = ${a}${a}`) is one
+// array reached by two ways, so done holds those already rewritten: a second
+// visit would put the prefix before their paths again.
+func relativizeObject(obj *ObjectVal, prefixSegments []string, done map[Val]bool) {
+	if done[obj] {
+		return
+	}
+	done[obj] = true
 	for _, k := range obj.keys {
-		obj.values[k] = relativizeVal(obj.values[k], prefixSegments)
+		obj.values[k] = relativizeVal(obj.values[k], prefixSegments, done)
 	}
 	for k, v := range obj.priorValues {
-		obj.priorValues[k] = relativizeVal(v, prefixSegments)
+		obj.priorValues[k] = relativizeVal(v, prefixSegments, done)
 	}
 }
 
-func relativizeVal(v Val, prefixSegments []string) Val {
+func relativizeVal(v Val, prefixSegments []string, done map[Val]bool) Val {
 	switch vv := v.(type) {
 	case *substPlaceholder:
 		// Create a new SubstNode with the relativized path.
@@ -2175,15 +2187,19 @@ func relativizeVal(v Val, prefixSegments []string) Val {
 	case *concatPlaceholder:
 		newVals := make([]Val, len(vv.vals))
 		for i, cv := range vv.vals {
-			newVals[i] = relativizeVal(cv, prefixSegments)
+			newVals[i] = relativizeVal(cv, prefixSegments, done)
 		}
 		return &concatPlaceholder{vals: newVals}
 	case *ObjectVal:
-		relativizeVals(vv, prefixSegments)
+		relativizeObject(vv, prefixSegments, done)
 		return vv
 	case *ArrayVal:
+		if done[vv] {
+			return vv
+		}
+		done[vv] = true
 		for i, elem := range vv.Elements {
-			vv.Elements[i] = relativizeVal(elem, prefixSegments)
+			vv.Elements[i] = relativizeVal(elem, prefixSegments, done)
 		}
 		return vv
 	default:
