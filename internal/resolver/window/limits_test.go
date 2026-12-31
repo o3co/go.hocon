@@ -97,6 +97,11 @@ func TestLimitCountsAreTheModels(t *testing.T) {
 		{"kept_guard_overlay_field", "p = ${?q}\nq = ${?p}${b}\nc {x {x = {} {}, y : 1}}\nb = ${?c}\nb : {y {}, k {}, x = ${c.k.x}}\nb : {}${?b}\n", true, 15, 4, 37, loads},
 		{"kept_reference_carries", "p = ${?q}\nq = ${?p}${a}\nb = [[]]\nb = ${missing}\nb = {x=1}\na = ${b}\n", true, 10, 3, 5, loads},
 		{"kept_shadow_skip", "p = ${?q}\nq = ${?p}${a}\nb = ${z}\nb = {x=1}\na.x = 2\na = ${b}\na = ${b}\n", true, 11, 4, 24, loads},
+		// A space after a list is dropped by the join and weighs nothing.
+		{"dropped spaces", "p = ${?q}\nq = ${?p}${a}\nl = [1]\na = ${l} ${l}   ${l}\n", false, 11, 4, 24, loads},
+		// A §5.5 result weighs as its base: x.c's three entries, not the
+		// reference that replaces them.
+		{"rewritten child", "p = ${?q}\nq = ${?p}${a}\nx.c = [[]]\nx.c = ${missing}\nx.c = {x=1}\na = ${x}\n", true, 11, 3, 20, loads},
 		// No region: a self re-entry (E23) does not open one.
 		{"self re-entry", "a = ${?a}\nb = [${?b}, ${?b}]\nc = ${b}${b}\n", false, 7, 0, 0, loads},
 	} {

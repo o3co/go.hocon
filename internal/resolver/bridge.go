@@ -453,12 +453,10 @@ func keptField(st []window.Val) Val {
 // (resolution-model §10.3).
 func (c *converter) field(st []window.Val) Val {
 	parts := make([]Val, len(st))
-	w := int64(0)
 	for i, e := range st {
 		parts[i] = c.val(e, false)
-		w += c.weigher.Weight(e)
 	}
-	return &Kept{Kind: KeptStack, Parts: parts, weight: w}
+	return &Kept{Kind: KeptStack, Parts: parts, weight: c.weigher.Sum(st)}
 }
 
 // translate is a window (or include) error as a ResolveError; filePath names

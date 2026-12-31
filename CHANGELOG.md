@@ -104,7 +104,7 @@ resolution-model §10.3); Lightbend has none.
 
 - They count only after a cycle was broken by an optional substitution, until
   the outermost substitution being resolved then is done: at most 100,000
-  substitutions resolved, and at most 10,000 units of value built for each
+  substitutions started, and at most 10,000 units of value built for each
   value of the document (a unit is a value, and a string adds one per 16
   bytes). A config without such a cycle is never limited, nor is one whose
   only cycles are substitutions that meet themselves (`x = ${?x}`).
@@ -120,7 +120,7 @@ resolution-model §10.3); Lightbend has none.
 **Inputs that are now an error:** large rings of optional references written
 twice. `k0 = ${?k1}`, `k1 = ${?k2}`, …, `k39 = ${?k0}`, the 40 lines written
 twice, was `{}`. Written once, it still loads; or take one reference out of the
-ring.
+ring, in both copies.
 
 **Inputs that load again:** rings the interim guard stopped below these
 limits, such as 16 keys `a0 = [${?a1}, ${?a1}]`, …, written twice.

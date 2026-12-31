@@ -200,13 +200,19 @@ func (w *Weigher) Weight(v Val) int64 {
 	case *Partial:
 		parts = x.Stack
 	}
-	n := int64(1)
-	for _, p := range parts {
-		n = min(n+w.Weight(p), maxWeight)
-	}
+	n := min(1+w.Sum(parts), maxWeight)
 	if w.memo == nil {
 		w.memo = map[uint64]int64{}
 	}
 	w.memo[v.ID()] = n
+	return n
+}
+
+// Sum is the written-out weight of vs together, stopped at maxWeight too.
+func (w *Weigher) Sum(vs []Val) int64 {
+	var n int64
+	for _, v := range vs {
+		n = min(n+w.Weight(v), maxWeight)
+	}
 	return n
 }

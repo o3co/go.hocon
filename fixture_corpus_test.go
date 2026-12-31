@@ -266,12 +266,12 @@ func TestXXCorpusFixtures(t *testing.T) {
 	}
 }
 
-// corpusGaps are the corpus cases go.hocon does not pass yet, by group.
-// None at present. The kind is the case's one outcome: failErrorExpected (an .error case that
-// loads), failErrorCategory (it fails with another category; pinned to the pair
-// in corpusGapPins), failNotLimit (an o3co-limit case that fails with another
-// error), failStepError (a JSON case that fails to load) or failJSON (it loads,
-// to another value).
+// corpusGaps are the corpus cases go.hocon does not pass yet, by group; none at
+// present. The kind is the case's one outcome: failErrorExpected (an .error
+// case that loads), failErrorCategory (it fails with another category; pinned to
+// the pair in corpusGapPins), failNotLimit (an o3co-limit case that fails with
+// another error), failStepError (a JSON case that fails to load) or failJSON (it
+// loads, to another value).
 var corpusGaps = map[string]map[string]knownGap{}
 
 // corpusGapPins are the exact errors some corpus gaps hold with, by group and
