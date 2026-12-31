@@ -330,6 +330,10 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 		if restrict != nil { // §3.4: a list is returned unchanged
 			return x, nil
 		}
+		if err := r.guard.enter(nil); err != nil {
+			return nil, err
+		}
+		defer r.guard.leave(nil)
 		items := make([]Val, 0, len(x.Items))
 		for _, it := range x.Items {
 			res, err := r.resolve(it, view, nil)
@@ -393,7 +397,7 @@ func (r *resolver) resolveObj(o Object, view *View, restrict *Rest) (Object, err
 // object's keys (§10.2): a key goes when the result's field for the
 // mapping's last segment is the very slot the view maps.
 func (r *resolver) dropEmpty(res Object, view *View, k string) Object {
-	for _, mp := range view.emptyMappings() {
+	for _, mp := range view.empties {
 		key := mp.at[len(mp.at)-1]
 		if key == k {
 			continue

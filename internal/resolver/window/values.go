@@ -33,6 +33,7 @@ package window
 
 import (
 	"iter"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -50,8 +51,17 @@ type Val interface {
 // Path is a key path from the document root.
 type Path []string
 
-// pathKey is a path as a map key.
-func pathKey(p Path) string { return strings.Join(p, "\x00") }
+// pathKey is a path as a map key: each segment after its length, since a
+// quoted key may hold any character.
+func pathKey(p Path) string {
+	var b strings.Builder
+	for _, k := range p {
+		b.WriteString(strconv.Itoa(len(k)))
+		b.WriteByte(':')
+		b.WriteString(k)
+	}
+	return b.String()
+}
 
 func pathEq(a, b Path) bool {
 	if len(a) != len(b) {
@@ -122,14 +132,40 @@ type Lst struct {
 	id    uint64
 	Items []Val
 	Built bool
+	// grown is, for a list a join built, the array its items are a prefix of
+	// (joinLists); nil otherwise.
+	grown *grownItems
 	// res caches IsResolved: a list's items never change once it is made.
-	res tri
+	res triCell
 }
 
 // NewLst is a new list.
 func NewLst(items []Val, built bool) *Lst { return &Lst{id: nextID(), Items: items, Built: built} }
 
 func (l *Lst) ID() uint64 { return l.id }
+
+// grownItems is an append-only array that the lists of a chain of joins
+// share: each is a prefix of it.
+type grownItems struct{ items []Val }
+
+// joinLists is a resolve-time list join (§1.3 rule 2). `a += v` written N
+// times joins each value to the list so far, and every list of the chain stays
+// in the memo, so copying the left list at each join would theoretically keep
+// O(N²) items. A left list that ends where its array ends is extended in that
+// array instead: O(N) items for the chain. Its own items are never changed.
+func joinLists(l, r *Lst) *Lst {
+	g := l.grown
+	if g == nil || len(g.items) != len(l.Items) {
+		g = &grownItems{items: append(make([]Val, 0, 2*(len(l.Items)+len(r.Items))), l.Items...)}
+	}
+	g.items = append(g.items, r.Items...)
+	out := NewLst(g.items[:len(g.items):len(g.items)], true)
+	out.grown = g
+	// Resolved exactly when both are; asked here, where both answers are
+	// kept, instead of walking the joined items.
+	out.res.set(triOf(IsResolved(l) && IsResolved(r)))
+	return out
+}
 
 // Stack is a stack: entries top first. It has an identity (memo keys use it,
 // §5.3) and grows on top in place at parse time (§10.2 item 8) without
@@ -315,14 +351,39 @@ func (f *FieldMap) Set(k string, s *Slot) {
 // Len is the number of keys.
 func (f *FieldMap) Len() int { return len(f.Keys) }
 
-// objCache holds what an object computes once, when it is frozen (§10.2).
-type objCache struct {
-	res, car, inert tri
-	unres, carl     []string
-	unresOK, carlOK bool
+// triCell and keysCell hold an answer computed once. They are atomic because
+// a document's tree is shared: a Config may be resolved, or used as a
+// fallback, by several goroutines at once, and each then asks the same frozen
+// objects and lists. Two that ask first both compute the same answer.
+type triCell struct{ v atomic.Int32 }
+
+func (c *triCell) get() tri  { return tri(c.v.Load()) }
+func (c *triCell) set(t tri) { c.v.Store(int32(t)) }
+
+type keysCell struct{ v atomic.Pointer[[]string] }
+
+func (c *keysCell) get() (keys []string, ok bool) {
+	if p := c.v.Load(); p != nil {
+		return *p, true
+	}
+	return nil, false
 }
 
-func (c *objCache) reset() { *c = objCache{} }
+func (c *keysCell) set(keys []string) { c.v.Store(&keys) }
+
+// objCache holds what an object computes once, when it is frozen (§10.2).
+type objCache struct {
+	res, car, inert triCell
+	unres, carl     keysCell
+}
+
+func (c *objCache) reset() {
+	c.res.set(unknown)
+	c.car.set(unknown)
+	c.inert.set(unknown)
+	c.unres.v.Store(nil)
+	c.carl.v.Store(nil)
+}
 
 // Obj is a plain object: an insertion-ordered map from key to Slot. Flag is
 // ignoresFallbacks (§1.2), set only by the F6 rule of §2.1.
@@ -356,71 +417,63 @@ func (o *Obj) NKeys() int              { return len(o.fields.Keys) }
 func (o *Obj) frozen() bool            { return o.frz }
 
 func (o *Obj) IsResolved() bool {
-	if o.c.res == unknown || !o.frz {
-		o.c.res = triOf(resolvedTree(o))
+	res := o.c.res.get()
+	if res == unknown || !o.frz {
+		res = triOf(resolvedTree(o))
+		o.c.res.set(res)
 	}
-	return o.c.res == yes
+	return res == yes
+}
+
+// keysWhere is the keys whose slot answers yes, kept in cell once the object
+// is frozen.
+func (o *Obj) keysWhere(cell *keysCell, test func(*Slot) bool) []string {
+	if keys, ok := cell.get(); ok && o.frz {
+		return keys
+	}
+	var keys []string
+	for _, k := range o.fields.Keys {
+		if test(o.fields.M[k]) {
+			keys = append(keys, k)
+		}
+	}
+	cell.set(keys)
+	return keys
 }
 
 func (o *Obj) UnresolvedKeys() iter.Seq[string] {
-	if !o.c.unresOK || !o.frz {
-		o.c.unres = o.c.unres[:0]
-		for _, k := range o.fields.Keys {
-			if !FieldResolved(o.fields.M[k]) {
-				o.c.unres = append(o.c.unres, k)
-			}
-		}
-		o.c.unresOK = true
-	}
-	return sliceSeq(o.c.unres)
+	return slices.Values(o.keysWhere(&o.c.unres, func(s *Slot) bool { return !FieldResolved(s) }))
 }
 
 func (o *Obj) Carries() bool {
-	if o.c.car == unknown || !o.frz {
-		o.c.car = triOf(o.flag || hasAny(o.Carrying()))
+	car := o.c.car.get()
+	if car == unknown || !o.frz {
+		car = triOf(o.flag || hasAny(o.Carrying()))
+		o.c.car.set(car)
 	}
-	return o.c.car == yes
+	return car == yes
 }
 
 func (o *Obj) Carrying() iter.Seq[string] {
-	if !o.c.carlOK || !o.frz {
-		o.c.carl = o.c.carl[:0]
-		for _, k := range o.fields.Keys {
-			if CarriesStack(o.fields.M[k].Stack.E()) {
-				o.c.carl = append(o.c.carl, k)
-			}
-		}
-		o.c.carlOK = true
-	}
-	return sliceSeq(o.c.carl)
+	return slices.Values(o.keysWhere(&o.c.carl, func(s *Slot) bool { return CarriesStack(s.Stack.E()) }))
 }
 
 func (o *Obj) lazyDepth() int { return 0 }
 
 func (o *Obj) knownInert() tri {
 	if o.frz {
-		return o.c.inert
+		return o.c.inert.get()
 	}
 	return unknown
 }
 
 func (o *Obj) setInert(b bool) {
 	if o.frz {
-		o.c.inert = triOf(b)
+		o.c.inert.set(triOf(b))
 	}
 }
 
 func (o *Obj) Inert() bool { return objectInert(o) }
-
-func sliceSeq(s []string) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		for _, k := range s {
-			if !yield(k) {
-				return
-			}
-		}
-	}
-}
 
 func hasAny(seq iter.Seq[string]) bool {
 	for range seq {
@@ -569,10 +622,10 @@ func (p *Patch) UnresolvedKeys() iter.Seq[string] {
 }
 
 func (p *Patch) IsResolved() bool {
-	if p.c.res == unknown {
-		p.c.res = triOf(!hasAny(p.UnresolvedKeys()))
+	if p.c.res.get() == unknown {
+		p.c.res.set(triOf(!hasAny(p.UnresolvedKeys())))
 	}
-	return p.c.res == yes
+	return p.c.res.get() == yes
 }
 
 // FieldKeys: the base's keys, the removed one left out (once, §10.2 item 6).
@@ -625,14 +678,14 @@ func (p *Patch) Carrying() iter.Seq[string] {
 }
 
 func (p *Patch) Carries() bool {
-	if p.c.car == unknown {
-		p.c.car = triOf(p.Flag() || hasAny(p.Carrying()))
+	if p.c.car.get() == unknown {
+		p.c.car.set(triOf(p.Flag() || hasAny(p.Carrying())))
 	}
-	return p.c.car == yes
+	return p.c.car.get() == yes
 }
 
-func (p *Patch) knownInert() tri { return p.c.inert }
-func (p *Patch) setInert(b bool) { p.c.inert = triOf(b) }
+func (p *Patch) knownInert() tri { return p.c.inert.get() }
+func (p *Patch) setInert(b bool) { p.c.inert.set(triOf(b)) }
 func (p *Patch) Inert() bool     { return objectInert(p) }
 
 // markerKey is a substitution's cycle-marker identity (§6.1): a document
@@ -802,10 +855,11 @@ func IsResolved(v Val) bool {
 	case *Scalar:
 		return true
 	case *Lst:
-		if x.res == unknown {
-			resolvedWalk(x.Items, x)
+		res := x.res.get()
+		if res == unknown {
+			return resolvedWalk(x.Items, x)
 		}
-		return x.res == yes
+		return res == yes
 	case Object:
 		return x.IsResolved()
 	}
@@ -839,20 +893,20 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 	verdict := func(ok bool) bool {
 		if !ok {
 			if owner != nil {
-				owner.res = no
+				owner.res.set(no)
 			}
 			return false
 		}
 		for _, o := range seen {
 			if o.frz {
-				o.c.res = yes
+				o.c.res.set(yes)
 			}
 		}
 		for _, l := range lists {
-			l.res = yes
+			l.res.set(yes)
 		}
 		if owner != nil {
-			owner.res = yes
+			owner.res.set(yes)
 		}
 		return true
 	}
@@ -863,7 +917,7 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 		case *Scalar:
 			continue
 		case *Lst:
-			switch x.res {
+			switch x.res.get() {
 			case yes:
 				continue
 			case no:
@@ -873,8 +927,8 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 			todo = append(todo, x.Items...)
 			continue
 		case *Obj:
-			if x.frz && x.c.res != unknown {
-				if x.c.res == no {
+			if res := x.c.res.get(); x.frz && res != unknown {
+				if res == no {
 					return verdict(false)
 				}
 				continue

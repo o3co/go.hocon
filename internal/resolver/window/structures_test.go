@@ -149,7 +149,7 @@ func TestRestViewsMemo(t *testing.T) {
 	if v.Get(s).st.Top() != s.Stack.E()[1] || v.slotKey == "" || v.below(Path{"a"}, false) == "" {
 		t.Error("a document slot is mapped by identity")
 	}
-	if len(v.pathsBelow(Path{})) != 1 || len(v.emptyMappings()) != 0 || v.substituteOf(s) != below || len(v.mappings()) != 1 {
+	if len(v.pathsBelow(Path{})) != 1 || len(v.empties) != 0 || v.substituteOf(s) != below || len(v.mappings()) != 1 {
 		t.Error("view mappings")
 	}
 	if e := subs.get(s.Stack, 2); !e.IsEmpty() || e.Value().empty == nil {
@@ -191,15 +191,15 @@ func one() Val { return num("1") }
 func TestListResolvedLeavesItems(t *testing.T) {
 	inner := NewLst([]Val{one()}, true)
 	l := NewLst([]Val{one(), inner, NewLst([]Val{inner}, true)}, true)
-	if !IsResolved(l) || l.res != yes || inner.res != yes {
-		t.Fatalf("resolved list: %v %v %v", IsResolved(l), l.res, inner.res)
+	if !IsResolved(l) || l.res.get() != yes || inner.res.get() != yes {
+		t.Fatalf("resolved list: %v %v %v", IsResolved(l), l.res.get(), inner.res.get())
 	}
 	if len(l.Items) != 3 || l.Items[1] != inner {
 		t.Fatalf("the walk changed the list's items: %v", l.Items)
 	}
 	open := NewLst([]Val{one(), NewSubst(Path{"a"}, false, 0, false, 0, 0, nil)}, false)
-	if IsResolved(open) || open.res != no {
-		t.Fatalf("a list holding a substitution: %v %v", IsResolved(open), open.res)
+	if IsResolved(open) || open.res.get() != no {
+		t.Fatalf("a list holding a substitution: %v %v", IsResolved(open), open.res.get())
 	}
 }
 
@@ -250,6 +250,21 @@ func TestGuard(t *testing.T) {
 	g.depth = stackBound - 2
 	if err := g.returned(o); !errors.As(err, &e) || e.Kind != KindDepth {
 		t.Fatalf("a chain past the bound: %v", err)
+	}
+}
+
+// A list's items nest the walk as an object's fields do: the lists between
+// two substitutions count.
+func TestGuardCountsLists(t *testing.T) {
+	r := &resolver{}
+	r.guard.depth = stackBound - 1
+	list := NewLst([]Val{one()}, false)
+	if _, err := r.resolve(list, RootView, nil); err != nil {
+		t.Fatalf("one list at the bound: %v", err)
+	}
+	var e *Error
+	if _, err := r.resolve(NewLst([]Val{list}, false), RootView, nil); !errors.As(err, &e) || e.Kind != KindDepth {
+		t.Fatalf("a list in a list past the bound: %v", err)
 	}
 }
 

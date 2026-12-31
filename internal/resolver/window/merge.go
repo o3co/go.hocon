@@ -25,6 +25,7 @@ package window
 
 import (
 	"iter"
+	"slices"
 	"sort"
 	"strconv"
 	"unicode"
@@ -107,8 +108,19 @@ func foldInto(st, nxt []Val) []Val {
 }
 
 // foldEntries is the left fold m := [e0]; m := fallback(m, [e]) over entries
-// (§4.2 substitute), extending m in place (§10.2).
+// (§4.2 substitute), extending m in place (§10.2). Entries are only read. An
+// unresolved top entry merges with nothing (F3 / F4), so the fold is then
+// entries up to the first that ignores fallbacks, as a part of the same slice:
+// the look-backs of `a += 1` written n times share one stack's entries instead
+// of holding n²/2.
 func foldEntries(entries []Val) []Val {
+	if isPending(entries[0]) {
+		n := 1
+		for n < len(entries) && !StackIgnoresFallbacks(entries[:n]) {
+			n++
+		}
+		return entries[:n:n]
+	}
 	m := []Val{entries[0]}
 	for _, v := range entries[1:] {
 		if StackIgnoresFallbacks(m) { // F2: nothing below is kept
@@ -526,7 +538,7 @@ func (o *Overlay) UnresolvedKeys() iter.Seq[string] {
 }
 
 func (o *Overlay) IsResolved() bool {
-	if o.c.res == unknown {
+	if o.c.res.get() == unknown {
 		all := true
 		for l := range o.layers {
 			if !l.IsResolved() {
@@ -534,16 +546,16 @@ func (o *Overlay) IsResolved() bool {
 				break
 			}
 		}
-		o.c.res = triOf(all || !hasAny(o.UnresolvedKeys()))
+		o.c.res.set(triOf(all || !hasAny(o.UnresolvedKeys())))
 	}
-	return o.c.res == yes
+	return o.c.res.get() == yes
 }
 
 func (o *Overlay) Carries() bool {
-	if o.c.car == unknown {
-		o.c.car = triOf(o.Flag() || hasAny(o.Carrying()))
+	if o.c.car.get() == unknown {
+		o.c.car.set(triOf(o.Flag() || hasAny(o.Carrying())))
 	}
-	return o.c.car == yes
+	return o.c.car.get() == yes
 }
 
 // Carrying (§10.2 item 7), without a field map. A key that only the widest
@@ -551,7 +563,8 @@ func (o *Overlay) Carries() bool {
 // there; the candidates are that layer's carrying keys and every key of the
 // other layers. Once per overlay.
 func (o *Overlay) Carrying() iter.Seq[string] {
-	if !o.c.carlOK {
+	out, ok := o.c.carl.get()
+	if !ok {
 		var widest Object
 		for l := range o.layers {
 			if widest == nil || l.NKeys() > widest.NKeys() {
@@ -576,19 +589,18 @@ func (o *Overlay) Carrying() iter.Seq[string] {
 				}
 			}
 		}
-		var out []string
 		for _, k := range cand {
 			if s := o.GetField(k); s != nil && CarriesStack(s.Stack.E()) {
 				out = append(out, k)
 			}
 		}
-		o.c.carl, o.c.carlOK = out, true
+		o.c.carl.set(out)
 	}
-	return sliceSeq(o.c.carl)
+	return slices.Values(out)
 }
 
-func (o *Overlay) knownInert() tri { return o.c.inert }
-func (o *Overlay) setInert(b bool) { o.c.inert = triOf(b) }
+func (o *Overlay) knownInert() tri { return o.c.inert.get() }
+func (o *Overlay) setInert(b bool) { o.c.inert.set(triOf(b)) }
 func (o *Overlay) Inert() bool     { return objectInert(o) }
 
 // MergeIncluded is §2.2 include: each key of the included root, in its
@@ -713,8 +725,32 @@ func IndexKey(k string) (int, bool) {
 	return int(n), true
 }
 
-// numericObjToList is the S15.3–S15.5 numeric-key conversion of an object
-// resolved as far as it goes: the values of the index keys, in key order. nil
+// indexKeyWithStack reports whether an index key of o has several assignments
+// left (`{ 0 = 1, 0 = ${?x} }`). While parsing, a list item cannot hold them
+// (the reference model refuses the case), so such an object waits as its own
+// piece, with its index keys only, and converts once resolved.
+func indexKeyWithStack(o Object) bool {
+	for _, k := range o.FieldKeys() {
+		if _, ok := IndexKey(k); ok && o.GetField(k).Stack.Len() > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// indexKeysOnly is o without the keys the conversion ignores.
+func indexKeysOnly(o Object) Object {
+	out := newFieldMap()
+	for _, k := range o.FieldKeys() {
+		if _, ok := IndexKey(k); ok {
+			out.Set(k, o.GetField(k))
+		}
+	}
+	return NewObj(out, o.Flag(), o.frozen())
+}
+
+// numericObjToList is the S15.3–S15.5 numeric-key conversion of an object:
+// the values of the index keys, in key order. nil
 // when no key is eligible (an empty object included). Under allowUnresolved
 // a value may be kept unresolved (§8.2); it stays so as the item, and a field
 // that kept several entries becomes one unresolved item holding them.
@@ -798,12 +834,11 @@ func sameKindError(l, r Val, line, col int) *JoinError {
 // join is §1.3: join the last built piece with right, in place.
 //
 // atParse is true for the parse-time consolidation of §1.4. A side that is
-// still a substitution (or an object holding one, which would need the list
-// conversion) is then left as a separate piece, and the concatenation joins
-// it once resolved. When resolving, only a value kept unresolved (§8.2) is
-// left apart: an object or a list that merely holds one is joined as any
-// other (rule 0 first), so an object next to a list is a type error under
-// allowUnresolved too (dr49).
+// still a substitution is then left as a separate piece, and the
+// concatenation joins it once resolved; when resolving, a value kept
+// unresolved (§8.2) is. An object or a list that merely holds one is joined
+// as any other (rule 0 first), so an object without an index key next to
+// a list is a type error under allowUnresolved too (dr49).
 func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) {
 	left := builder[len(builder)-1]
 	if isPending(left) || isPending(right) {
@@ -815,7 +850,8 @@ func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) 
 	rl, rLst := right.(*Lst)
 	// Rule 0: an object next to a list is first converted to a list.
 	if lObj && rLst {
-		if atParse && !lo.IsResolved() {
+		if atParse && indexKeyWithStack(lo) {
+			builder[len(builder)-1] = indexKeysOnly(lo)
 			return append(builder, right), nil
 		}
 		conv := numericObjToList(lo, !atParse)
@@ -824,8 +860,8 @@ func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) 
 		}
 		left, ll, lLst, lObj = conv, conv, true, false
 	} else if lLst && rObj {
-		if atParse && !ro.IsResolved() {
-			return append(builder, right), nil
+		if atParse && indexKeyWithStack(ro) {
+			return append(builder, indexKeysOnly(ro)), nil
 		}
 		conv := numericObjToList(ro, !atParse)
 		if conv == nil {
@@ -834,12 +870,22 @@ func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) 
 		right, rl, rLst, rObj = conv, conv, true, false
 	}
 	if lObj && rObj { // rule 1: the right piece on top
+		if atParse && len(builder) > 1 {
+			if _, afterList := builder[len(builder)-2].(*Lst); afterList {
+				// left waits for its own conversion (indexKeyWithStack).
+				return append(builder, right), nil
+			}
+		}
 		st := fallback([]Val{right}, []Val{left}, !atParse, false)
 		builder[len(builder)-1] = st[0]
 		return builder, nil
 	}
 	if lLst && rLst { // rule 2
-		builder[len(builder)-1] = NewLst(concatVals(ll.Items, rl.Items), !atParse)
+		if atParse {
+			builder[len(builder)-1] = NewLst(concatVals(ll.Items, rl.Items), false)
+		} else {
+			builder[len(builder)-1] = joinLists(ll, rl)
+		}
 		return builder, nil
 	}
 	// Rule 3: only unquoted whitespace after a list or an object is dropped.
@@ -909,63 +955,56 @@ func WithFallback(receiver, fb Object) Object {
 	return out
 }
 
-// WrittenWeight is the written-out weight of v (resolution-model §10.3): a
-// scalar 1 + ⌊UTF-8 bytes / 16⌋, a list 1 + its items, an object 1 + every
-// entry of every field (a field that keeps several entries adds them all), a value
-// kept unresolved 1 + each piece or entry it keeps, a kept substitution 1. A
-// §5.5 result is weighed as its base wherever the weigher reaches it
-// directly. Used for the kept forms of the model corpora; go-C's §10.3
-// weigher charges by the same rule.
-func WrittenWeight(v Val) int {
+// Weigher computes written-out weights (resolution-model §10.3). It keeps the
+// weight of every value it has weighed: resolved values share what they
+// splice, so the written-out form can theoretically be exponential in the
+// values, and weighing it is linear in them. A weight stops at maxWeight.
+type Weigher struct{ memo map[uint64]int }
+
+const maxWeight = 1 << 30
+
+// Weight is the written-out weight of v: a scalar 1 + ⌊UTF-8 bytes / 16⌋, a
+// list 1 + its items, an object 1 + every entry of every field (a field that
+// keeps several entries adds them all), a value kept unresolved 1 + each piece
+// or entry it keeps, a kept substitution 1. A §5.5 result is weighed as its
+// base wherever the weigher reaches it directly. Used for the kept forms of
+// the model corpora; go-C's §10.3 weigher charges by the same rule. It
+// recurses as deep as v nests, which the guard bounds.
+func (w *Weigher) Weight(v Val) int {
+	var parts []Val
 	switch x := v.(type) {
 	case *Scalar:
 		return 1 + len(x.Raw)/16
-	case *Lst:
-		n := 1
-		for _, it := range x.Items {
-			n += WrittenWeight(it)
-		}
-		return n
 	case *Substituted:
-		return WrittenWeight(x.Base)
-	case Object:
-		n := 1
-		for _, k := range x.FieldKeys() {
-			for _, e := range x.GetField(k).Stack.E() {
-				n += WrittenWeight(e)
-			}
-		}
-		return n
-	case *Subst:
-		return 1
-	case *Concat:
-		n := 1
-		for _, p := range x.Pieces {
-			n += WrittenWeight(p)
-		}
-		return n
-	case *Unresolved:
-		switch {
-		case x.Pieces != nil:
-			n := 1
-			for _, p := range x.Pieces {
-				n += WrittenWeight(p)
-			}
-			return n
-		case x.Stack != nil:
-			n := 1
-			for _, e := range x.Stack {
-				n += WrittenWeight(e)
-			}
-			return n
-		}
-		return 1
-	case *Partial:
-		n := 1
-		for _, e := range x.Stack {
-			n += WrittenWeight(e)
-		}
+		return w.Weight(x.Base)
+	}
+	if n, ok := w.memo[v.ID()]; ok {
 		return n
 	}
-	return 1
+	switch x := v.(type) {
+	case *Lst:
+		parts = x.Items
+	case Object:
+		for _, k := range x.FieldKeys() {
+			parts = append(parts, x.GetField(k).Stack.E()...)
+		}
+	case *Concat:
+		parts = x.Pieces
+	case *Unresolved:
+		parts = x.Pieces
+		if parts == nil {
+			parts = x.Stack
+		}
+	case *Partial:
+		parts = x.Stack
+	}
+	n := 1
+	for _, p := range parts {
+		n = min(n+w.Weight(p), maxWeight)
+	}
+	if w.memo == nil {
+		w.memo = map[uint64]int{}
+	}
+	w.memo[v.ID()] = n
+	return n
 }

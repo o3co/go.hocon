@@ -26,9 +26,8 @@ type Val interface{ val() }
 
 // ObjectVal is a resolved object with ordered keys.
 type ObjectVal struct {
-	keys        []string
-	values      map[string]Val
-	priorValues map[string]Val
+	keys   []string
+	values map[string]Val
 	// flag is ignoresFallbacks (resolution-model §1.2) of the object a resolve
 	// made this from, kept so that a resolved Config merged again (§8.3) gives
 	// what one resolve of the same text gives.
@@ -41,7 +40,7 @@ type ObjectVal struct {
 func (o *ObjectVal) val() {}
 
 func newObjectVal() *ObjectVal {
-	return &ObjectVal{values: make(map[string]Val), priorValues: make(map[string]Val)}
+	return &ObjectVal{values: make(map[string]Val)}
 }
 
 func (o *ObjectVal) set(key string, v Val) {
@@ -62,6 +61,14 @@ func (o *ObjectVal) Keys() []string {
 	return r
 }
 
+// EmptyLike is an object with no keys that merges with a fallback as o does,
+// as far as shape's own assignments decide it (KeyShape).
+func (o *ObjectVal) EmptyLike(shape *ObjectVal) *ObjectVal {
+	out := newObjectVal()
+	out.flag, out.weight = o.flag && shape.flag, o.weight
+	return out
+}
+
 // NewObjectVal creates an empty ObjectVal (exported for use by hocon package).
 func NewObjectVal() *ObjectVal { return newObjectVal() }
 
@@ -70,18 +77,6 @@ func (o *ObjectVal) Set(key string, v Val) { o.set(key, v) }
 
 // GetVal returns the value for key (exported).
 func (o *ObjectVal) GetVal(key string) (Val, bool) { return o.Get(key) }
-
-// SetPrior records a "prior value" for key. Nothing reads it since the
-// resolver window; removed with the old fold code.
-func (o *ObjectVal) SetPrior(key string, v Val) {
-	o.priorValues[key] = v
-}
-
-// GetPrior returns the prior value associated with key, if any.
-func (o *ObjectVal) GetPrior(key string) (Val, bool) {
-	v, ok := o.priorValues[key]
-	return v, ok
-}
 
 // ArrayVal is a resolved array.
 type ArrayVal struct{ Elements []Val }
@@ -107,9 +102,6 @@ type ScalarVal struct {
 	// decoded escape sequences, so Raw contains the decoded value.
 	Raw  string
 	Type ScalarType
-	// Separator is no longer set by the resolver; kept until the old resolver
-	// is removed.
-	Separator bool
 	// unquoted marks a string a resolve made from an unquoted one (§1.3 rule 3
 	// drops only unquoted whitespace after a list or an object), kept so that
 	// a resolved Config merged again gives what one resolve gives.
@@ -218,9 +210,6 @@ type Options struct {
 	// BaseDir is the directory for resolving relative include paths.
 	// Defaults to os.Getwd().
 	BaseDir string
-	// Fallback is unused since the resolver window; removed with the old
-	// resolver.
-	Fallback *ObjectVal
 	// PackageLookup, if non-nil, is called for package(...) includes. It
 	// receives the identifier and file and returns the registered HOCON
 	// source bytes, or (nil, non-nil error) on miss. The error says why (a
@@ -267,26 +256,33 @@ func (e *ResolveError) Unwrap() error {
 	return e.Cause
 }
 
-// ContainsPlaceholders reports whether tree holds a Kept value anywhere.
-func ContainsPlaceholders(tree *ObjectVal) bool {
-	return valContainsPlaceholders(tree)
-}
-
-func valContainsPlaceholders(v Val) bool {
-	switch t := v.(type) {
-	case *Kept:
-		return true
-	case *ObjectVal:
-		for _, k := range t.keys {
-			if valContainsPlaceholders(t.values[k]) {
-				return true
+// ContainsPlaceholders reports whether v is, or holds anywhere, a Kept value.
+// Values are shared, so each is looked at once.
+func ContainsPlaceholders(v Val) bool {
+	seen := map[Val]bool{}
+	todo := []Val{v}
+	for len(todo) > 0 {
+		v := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		switch v.(type) {
+		case *Kept:
+			return true
+		case *ObjectVal, *ArrayVal:
+			if seen[v] {
+				continue
 			}
+			seen[v] = true
 		}
-	case *ArrayVal:
-		for _, e := range t.Elements {
-			if valContainsPlaceholders(e) {
-				return true
+		switch t := v.(type) {
+		case *ObjectVal:
+			if t == nil { // the zero Config
+				continue
 			}
+			for _, k := range t.keys {
+				todo = append(todo, t.values[k])
+			}
+		case *ArrayVal:
+			todo = append(todo, t.Elements...)
 		}
 	}
 	return false

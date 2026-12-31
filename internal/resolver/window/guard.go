@@ -27,7 +27,7 @@ package window
 //
 // Every recursion of the resolver is bounded by stackBound, by theory:
 //
-//   - Its own walks (valueOf, resolveObj): the guard counts how deep they
+//   - Its own walks (valueOf, resolveObj, a list's items): the guard counts how deep they
 //     nest. A substitution hop, a concatenation's look-back (`a += 1` written
 //     n times) and a reverse chain each nest one valueOf, so the guard counts
 //     them too.

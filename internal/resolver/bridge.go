@@ -214,8 +214,8 @@ func fromPublic(v Val, path window.Path) window.Val {
 
 // PendingView is a tree as public values: an object with a single assignment
 // is walked into, a resolved value is converted, and anything else (a
-// substitution, a concatenation, a field with several assignments left, a
-// list holding a substitution) is a Kept value.
+// substitution, a concatenation, a field with several assignments left) is a
+// Kept value, also inside a list.
 func (t *Tree) PendingView() *ObjectVal {
 	return pendingView(t.root)
 }
@@ -242,15 +242,19 @@ func pendingView(o window.Object) *ObjectVal {
 
 // KeyShape is the keys a tree defines, for ResolveWith (E12 decision 9): a
 // key whose top assignment is an object is walked into; any other key is a
-// null, which keeps its whole resolved value.
-func (t *Tree) KeyShape() *ObjectVal { return keyShape(t.root) }
+// null, which keeps its whole resolved value. An object of it is flagged when
+// the tree's own assignments may hide a fallback's.
+func (t *Tree) KeyShape() *ObjectVal { return keyShape(t.root, t.root.Flag()) }
 
-func keyShape(o window.Object) *ObjectVal {
+func keyShape(o window.Object, flag bool) *ObjectVal {
 	out := newObjectVal()
+	out.flag = flag
 	for _, k := range o.FieldKeys() {
-		top := o.GetField(k).Stack.Top()
-		if child, ok := top.(window.Object); ok {
-			out.set(k, keyShape(child))
+		st := o.GetField(k).Stack
+		if child, ok := st.Top().(window.Object); ok {
+			// One object says it itself; below it, anything may be a value
+			// that hides what is under it.
+			out.set(k, keyShape(child, st.Len() > 1 || child.Flag()))
 		} else {
 			out.set(k, &ScalarVal{Raw: "null", Type: ScalarNull})
 		}
@@ -276,6 +280,7 @@ func toVal(v window.Val) Val {
 type converter struct {
 	memo    map[uint64]Val
 	cleared map[uint64]Val
+	weigher window.Weigher
 }
 
 // val converts v. With clear, every object reached through fields has its
@@ -330,7 +335,7 @@ func (c *converter) convert(v window.Val, clear bool) Val {
 		}
 		if sub, ok := t.(*window.Substituted); ok {
 			// §10.3: a §5.5 result met directly is weighed as its base.
-			out.weight = window.WrittenWeight(sub.Base)
+			out.weight = c.weigher.Weight(sub.Base)
 		}
 		return out
 	case *window.Subst:
@@ -346,7 +351,7 @@ func (c *converter) convert(v window.Val, clear bool) Val {
 			for i, e := range t.Stack {
 				parts[i] = c.val(e, false)
 			}
-			return &Kept{Kind: KeptMerge, Parts: parts, weight: window.WrittenWeight(v)}
+			return &Kept{Kind: KeptMerge, Parts: parts, weight: c.weigher.Weight(v)}
 		default:
 			return c.val(t.Value, false)
 		}
@@ -359,7 +364,7 @@ func (c *converter) pieces(pieces []window.Val, v window.Val) *Kept {
 	for i, p := range pieces {
 		parts[i] = c.val(p, false)
 	}
-	return &Kept{Kind: KeptConcatenation, Parts: parts, weight: window.WrittenWeight(v)}
+	return &Kept{Kind: KeptConcatenation, Parts: parts, weight: c.weigher.Weight(v)}
 }
 
 // keptField is a field's stack: one kept entry is that entry, several are a
@@ -379,7 +384,7 @@ func (c *converter) field(st []window.Val) Val {
 	w := 0
 	for i, e := range st {
 		parts[i] = c.val(e, false)
-		w += window.WrittenWeight(e)
+		w += c.weigher.Weight(e)
 	}
 	return &Kept{Kind: KeptStack, Parts: parts, weight: w}
 }

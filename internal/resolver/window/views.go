@@ -149,7 +149,7 @@ func (b *Below) Value() *substitute {
 		case len(rest) == 1:
 			b.value = &substitute{st: NewStack(rest[0])}
 		default:
-			b.value = &substitute{st: NewStack(b.fold(append([]Val(nil), rest...))...)}
+			b.value = &substitute{st: NewStack(b.fold(rest)...)}
 		}
 	}
 	return b.value
@@ -170,8 +170,9 @@ type View struct {
 	m       map[string]mapping
 	key     string
 	slotKey string
+	// empties are the mappings to EMPTY (§4.3: a restricted result drops such
+	// keys, §10.2: by the view's mappings, never by the object's keys).
 	empties []mapping
-	emptyOK bool
 }
 
 // RootView maps nothing.
@@ -191,6 +192,9 @@ func newView(m map[string]mapping) *View {
 		for k, mp := range m {
 			e := k + "=" + strconv.FormatUint(mp.sub.id, 36)
 			all = append(all, e)
+			if mp.sub.IsEmpty() {
+				v.empties = append(v.empties, mp)
+			}
 			if mp.doc {
 				docs = append(docs, e)
 			}
@@ -244,21 +248,6 @@ func (v *View) with(s *Slot, sub *Below) *View {
 	}
 	m[mappingKey(s)] = mapping{sub: sub, at: s.Path, doc: !s.Synth}
 	return newView(m)
-}
-
-// emptyMappings are the mappings to EMPTY, listed once per view (§4.3: a
-// restricted result drops such keys, §10.2: by the view's mappings, never by
-// the object's keys).
-func (v *View) emptyMappings() []mapping {
-	if !v.emptyOK {
-		for _, mp := range v.m {
-			if mp.sub.IsEmpty() {
-				v.empties = append(v.empties, mp)
-			}
-		}
-		v.emptyOK = true
-	}
-	return v.empties
 }
 
 // pathsBelow are the slot paths this view maps strictly below path (§3.4).
