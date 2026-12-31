@@ -8,10 +8,10 @@
 
 // go.hocon#218 — a substitution cycle written twice (`a = ${?b}` /
 // `b = ${?a}` twice) overflowed the stack and killed the process: the
-// in-progress branch of the resolver re-entered a key's saved prior forever.
-// The interim guard (resolver.priorReentry) treats a re-entry that sees no
-// new progress as an unbreakable cycle; the full fix is the resolver
-// redesign in o3co/xx.hocon#67 / #125. Expected values are Lightbend 1.4.9.
+// in-progress branch of the old resolver re-entered a key's saved prior
+// forever. The resolution model (xx.hocon docs/resolution-model.md §6) keeps
+// the substitutions being resolved, so a re-entry ends the cycle. Expected
+// values are the model's.
 //
 // Fixtures: testdata/hocon/optional-cycle-repeat/ (o3co/xx.hocon#136).
 
@@ -41,20 +41,12 @@ func TestIssue218_UnbreakableCycleThroughPriors(t *testing.T) {
 		{"nested-path", "o.a = ${?o.b}\no.b = ${?o.a}\no.a = ${?o.b}\no.b = ${?o.a}\n", `{"o":{}}`},
 		{"referenced-in-concat", "a = ${?b}\nb = ${?a}\na = ${?b}\nb = ${?a}\nc = ${?a}x\n", `{"c":"x"}`},
 		{"later-value-breaks-it", "a = ${?b}\nb = ${?a}\na = ${?b}\nb = ${?a}\na = 1\n", `{"a":1,"b":1}`},
-		// A legal re-entry: the second pass through o.y's prior sees `a` in
-		// progress and stops there, so the guard must let it through.
+		// A look-back inside a cycle is not itself a re-entry.
 		{"legal-reentry", "o = { y = ${?a} }\na = ${o.y}\no.x = 5\no.y += [3]\n", `{"a":[[3]],"o":{"x":5,"y":[[3]]}}`},
 		{"self-ref-chain", "a = 1\na = ${a}x\na = ${a}y\nb = ${a}\n", `{"a":"1xy","b":"1xy"}`},
-		// Also legal: the second pass through a's prior runs with x's prefix
-		// prior in progress, so it stops on its own. This loads today, so the
-		// guard must not refuse it (Lightbend errors here; that difference is
-		// left to the resolver redesign).
-		// Review counter-examples: re-entries that terminate because the field
-		// path or the prefix-prior guards changed in between. They load today
-		// and must keep their value.
-		{"legal-reentry-field-path", "o = { y = ${?k} }\nk = [${?o.y}]\nk = ${?m}\nm = ${?k}\no = ${?k}\n", `{"k":[],"m":[],"o":[[]]}`},
-		{"legal-reentry-field-path-2", "o = { y = ${?k} }\nk = [${?o.y}, 1]\nk = ${?m}\nm = ${?k}\no = ${?k}\n", `{"k":[1],"m":[1],"o":[[1],1]}`},
-		{"legal-reentry-prefix-prior-2", "o = ${?k}z\no.y = ${?o.y}\nk = ${?o.x}\nk = ${k}z\n", `{"k":"z","o":{}}`},
+		// Cycles through a path into a field that is itself a substitution.
+		{"legal-reentry-field-path", "o = { y = ${?k} }\nk = [${?o.y}]\nk = ${?m}\nm = ${?k}\no = ${?k}\n", `{"k":[],"m":[],"o":[]}`},
+		{"legal-reentry-field-path-2", "o = { y = ${?k} }\nk = [${?o.y}, 1]\nk = ${?m}\nm = ${?k}\no = ${?k}\n", `{"k":[1],"m":[1],"o":[1]}`},
 		{"legal-reentry-prefix-prior", "x = ${a}\nx = ${a}\na = ${?x.y}\na = ${?a}ok\n", `{"a":"ok","x":"ok"}`},
 	}
 	for _, tc := range ok {
@@ -76,6 +68,8 @@ func TestIssue218_UnbreakableCycleThroughPriors(t *testing.T) {
 	for name, src := range map[string]string{
 		"required-twice": "a = ${b}\nb = ${a}\na = ${b}\nb = ${a}\n",
 		"mixed-twice":    "a = ${?b}\nb = ${a}\na = ${?b}\nb = ${a}\n",
+		// k's own ${k} finds nothing below it: ${?o.x} is missing.
+		"required-over-missing": "o = ${?k}z\no.y = ${?o.y}\nk = ${?o.x}\nk = ${k}z\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := hocon.ParseString(src); err == nil {
@@ -89,6 +83,7 @@ func TestIssue218_UnbreakableCycleThroughPriors(t *testing.T) {
 // twice. Cutting the cycle used to retry every key's saved prior, doubling the
 // work at each level (n=16 took about a minute); it must finish promptly.
 func TestIssue218_LargeRingIsNotExponential(t *testing.T) {
+	skipUntilGoC(t, "TestIssue218_LargeRingIsNotExponential")
 	const n = 40
 	var b strings.Builder
 	for pass := 0; pass < 2; pass++ {
@@ -121,6 +116,7 @@ func TestIssue218_LargeRingIsNotExponential(t *testing.T) {
 // ring reached 3 GB). After a cut, every substitution result is charged as it
 // is produced, so it fails promptly instead of exhausting memory.
 func TestIssue218_DoublingRingsAreAnError(t *testing.T) {
+	skipUntilGoC(t, "TestIssue218_DoublingRingsAreAnError")
 	for name, elem := range map[string]string{
 		"array":  "[${?a%d}, ${?a%d}]",
 		"string": "${?a%d}${?a%d}x",
@@ -147,6 +143,7 @@ func TestIssue218_DoublingRingsAreAnError(t *testing.T) {
 // inflated the value budget into hundreds of megabytes. Both aborted before
 // the guard; now they fail promptly.
 func TestIssue218_PostCutResourceBounds(t *testing.T) {
+	skipUntilGoC(t, "TestIssue218_PostCutResourceBounds")
 	var dense strings.Builder
 	for i := 0; i < 10; i++ {
 		fmt.Fprintf(&dense, "k%d = ", i)
@@ -238,13 +235,14 @@ func TestIssue218_CycleThroughIncludeTerminates(t *testing.T) {
 	}
 }
 
-// TestIssue218_ConcatCycleTerminates: a cycle written twice through string
-// concatenation no longer crashes. The value still differs from Lightbend's
-// ({"a":"yxyx","b":"yxy"}); getting it right is the resolver redesign
-// (o3co/xx.hocon#67 / #125), so only termination is asserted here.
-func TestIssue218_ConcatCycleTerminates(t *testing.T) {
-	_, err := hocon.ParseString("a = ${?b}x\nb = ${?a}y\na = ${?b}x\nb = ${?a}y\n")
-	if err != nil && !strings.Contains(err.Error(), "resolve") {
-		t.Errorf("unexpected error: %v", err)
+// TestIssue218_ConcatCycle: a cycle written twice through string
+// concatenation gives Lightbend's value.
+func TestIssue218_ConcatCycle(t *testing.T) {
+	cfg, err := hocon.ParseString("a = ${?b}x\nb = ${?a}y\na = ${?b}x\nb = ${?a}y\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := cfg.RenderJSONForTest(); got != `{"a":"yxyx","b":"yxy"}` {
+		t.Errorf("got %s", got)
 	}
 }

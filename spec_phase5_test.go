@@ -493,14 +493,11 @@ func TestSpec_S13a_12_PrefixSelfRefEdges(t *testing.T) {
 	}
 }
 
-// TestSpec_S13a_12_LayerMergeBookkeeping pins the bookkeeping side of the
-// standalone-prefix layer merge: priorValues from BOTH layers survive so
-// per-object look-back keeps working after the fold. Expected values verified
+// TestSpec_S13a_12_LayersBelowAPrefixSelfRef: every layer below and above a
+// standalone prefix self-reference keeps its keys. Expected values verified
 // against py.hocon (post-#37/#38).
-func TestSpec_S13a_12_LayerMergeBookkeeping(t *testing.T) {
-	// Two object layers below the sandwich: the navigated `a` carries its own
-	// delayed-merge chain (c:1 under c:2), and the below layer carries chains
-	// for a/k — the merged prior must keep both layers' bookkeeping.
+func TestSpec_S13a_12_LayersBelowAPrefixSelfRef(t *testing.T) {
+	// Two object layers below, each with its own a and k.
 	cfg := mustParseCfg(t, `
 foo : { a : { c : 1 }, k : 1 }
 foo : { a : { c : 2 }, k : 2 }
@@ -534,16 +531,16 @@ foo : { z : 0 }
 // outcomes verified against py.hocon (post-#37/#38).
 func TestSpec_S13a_12_UndefinedClassificationErrors(t *testing.T) {
 	cases := []struct{ name, src string }{
-		// fold-side: the walk dead-ends in a scalar mid-path at prior-save time
-		{"fold-scalar-deadend", "foo : { a : 5 }\nfoo : ${foo.a.b}\nfoo : { c : 1 }"},
-		// resolve-side (no layer above): the below has no such key
+		// a layer above: the walk below dead-ends in a scalar mid-path
+		{"layer-above-scalar-deadend", "foo : { a : 5 }\nfoo : ${foo.a.b}\nfoo : { c : 1 }"},
+		// no layer above: the below has no such key
 		{"resolve-key-miss", "foo : { a : 1 }\nfoo : ${foo.b}"},
-		// resolve-side: the walk dead-ends in a scalar mid-path
+		// no layer above: the walk dead-ends in a scalar mid-path
 		{"resolve-scalar-deadend", "foo : { a : 1 }\nfoo : ${foo.a.b}"},
-		// resolve-side: the below itself fails to resolve — the error propagates
+		// the below itself fails to resolve — the error propagates
 		{"prior-error-propagates", "foo : { a : ${zz} }\nfoo : ${foo.a}"},
-		// an optional final layer that vanishes falls back to the saved prior,
-		// and the prior's own undefined classification still errors
+		// an optional final layer that vanishes leaves the layers below it, and
+		// their undefined substitution still errors
 		{"optional-final-prior-error", "foo : { a : 1 }\nfoo : ${foo.b}\nfoo : ${?zz}"},
 	}
 	for _, tc := range cases {
@@ -555,13 +552,9 @@ func TestSpec_S13a_12_UndefinedClassificationErrors(t *testing.T) {
 	}
 }
 
-// TestSpec_S13a_12_AllowUnresolvedLenientContract pins the lenient contract
-// for a required prefix self-ref with no below value. Resolve side (the subst
-// IS the field value): the placeholder survives in the tree. Fold side (the
-// knownAbsent sentinel sits in a prior layer under a top object): the
-// unresolvable prior is dropped from the delayed merge and the top layer
-// resolves alone — the same input errors in strict mode (see
-// TestSpec_S13a_12_UndefinedClassificationErrors/fold-scalar-deadend).
+// TestSpec_S13a_12_AllowUnresolvedLenientContract: under allowUnresolved a
+// required prefix self-reference with no value below keeps the whole field
+// unresolved, whatever is written above it (resolution-model §8.2).
 func TestSpec_S13a_12_AllowUnresolvedLenientContract(t *testing.T) {
 	lenientResolve := func(t *testing.T, src string) *hocon.Config {
 		t.Helper()
@@ -577,36 +570,37 @@ func TestSpec_S13a_12_AllowUnresolvedLenientContract(t *testing.T) {
 		return resolved
 	}
 
-	t.Run("resolve-side", func(t *testing.T) {
+	t.Run("last", func(t *testing.T) {
 		resolved := lenientResolve(t, "foo : { a : 1 }\nfoo : ${foo.b}")
 		if resolved.IsResolved() {
 			t.Error("expected the required prefix self-ref to remain unresolved")
 		}
 	})
 
-	t.Run("fold-side", func(t *testing.T) {
+	t.Run("below an object", func(t *testing.T) {
 		resolved := lenientResolve(t, "foo : { a : 5 }\nfoo : ${foo.a.b}\nfoo : { c : 1 }")
-		if !resolved.IsResolved() {
-			t.Fatal("expected the top layer to resolve with the poisoned prior dropped")
+		if resolved.IsResolved() {
+			t.Error("expected foo to remain unresolved: its stack holds an undefined substitution")
 		}
-		if resolved.GetInt("foo.c") != 1 || resolved.GetIntOption("foo.a").IsSome() {
-			t.Errorf("expected foo={c:1}, got c=%v a=%v",
-				resolved.GetIntOption("foo.c"), resolved.GetIntOption("foo.a"))
+		if got := resolved.GetInt("foo.c"); got != 1 {
+			t.Errorf("foo.c = %d, want 1: nothing below can change it", got)
+		}
+		if resolved.GetIntOption("foo.a").IsSome() {
+			t.Error("foo.a: what the undefined substitution brings may still hide it")
 		}
 	})
 
-	t.Run("fold-side-delayed-merge", func(t *testing.T) {
-		// The top layer carries its own placeholder, so phase-2 visits the
-		// field and the delayed merge actually resolves the knownAbsent prior
-		// — the lenient path returns it as a placeholder, which (not being an
-		// object) is dropped from the merge.
+	t.Run("below an object with a substitution", func(t *testing.T) {
+		// The top layer carries its own substitution, too.
 		resolved := lenientResolve(t, "foo : { a : 5 }\nfoo : ${foo.a.b}\nfoo : { c : ${x} }\nx : 1")
-		if !resolved.IsResolved() {
-			t.Fatal("expected the top layer to resolve with the poisoned prior dropped")
+		if resolved.IsResolved() {
+			t.Error("expected foo to remain unresolved: its stack holds an undefined substitution")
 		}
-		if resolved.GetInt("foo.c") != 1 || resolved.GetIntOption("foo.a").IsSome() {
-			t.Errorf("expected foo={c:1}, got c=%v a=%v",
-				resolved.GetIntOption("foo.c"), resolved.GetIntOption("foo.a"))
+		if got := resolved.GetInt("foo.c"); got != 1 {
+			t.Errorf("foo.c = %d, want 1: nothing below can change it", got)
+		}
+		if resolved.GetIntOption("foo.a").IsSome() {
+			t.Error("foo.a: what the undefined substitution brings may still hide it")
 		}
 	})
 }

@@ -16,10 +16,8 @@ import (
 
 // Multi-agent-review regression (cross-impl with ts.hocon / rs.hocon): after the
 // #134 `+=` desugar, a fallback's `+=` value is a `${?items} [...]` self-ref
-// concat. MergeUnresolved (WithFallback) must fold it self-ref-free before
-// recording it as the receiver's prior — otherwise the receiver's `${?items}`
-// follows a prior that still contains `${?items}`, recursing forever (stack
-// overflow). Fallback fills, receiver appends → ["f", "r"].
+// concat. The receiver's `${?items}` looks back at the fallback's, and that one
+// at nothing: fallback fills, receiver appends → ["f", "r"].
 func TestS13b2_DeferredWithFallbackPlusEqualsAccumulates(t *testing.T) {
 	deferred := hocon.DefaultParseOptions().WithResolveSubstitutions(false)
 	recv, err := hocon.ParseStringWithOptions(`items += "r"`, deferred)

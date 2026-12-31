@@ -63,8 +63,13 @@ func isHoconWS(r rune) bool {
 // ErrNotResolved (Get*E return it; Get*Option return None).
 // All *Config values are safe for concurrent read access.
 type Config struct {
-	root              *resolver.ObjectVal
-	resolved          bool
+	root     *resolver.ObjectVal
+	resolved bool
+	// tree is the unresolved source tree, kept while the Config is not
+	// resolved, so a later Resolve / WithFallback / ResolveWith starts over
+	// from it (root is its values as they stand now, each unresolved one a
+	// resolver.Kept).
+	tree              *resolver.Tree
 	parseBaseDir      string // base directory for relative include re-runs (unused in v1)
 	originDescription string // E12 ParseOptions.OriginDescription
 }
@@ -74,73 +79,49 @@ func newConfig(obj *resolver.ObjectVal) *Config {
 	return &Config{root: obj, resolved: true}
 }
 
-// newUnresolvedConfig wraps an ObjectVal that may contain placeholders.
-// Computes the resolved flag by checking the tree once.
-func newUnresolvedConfig(obj *resolver.ObjectVal, baseDir, originDescription string) *Config {
-	return &Config{
-		root:              obj,
-		resolved:          !resolver.ContainsPlaceholders(obj),
+// newTreeConfig wraps an unresolved tree: its values as they stand, and the
+// tree itself while anything in it is not resolved.
+func newTreeConfig(tree *resolver.Tree, baseDir, originDescription string) *Config {
+	c := &Config{
+		root:              tree.PendingView(),
+		resolved:          tree.IsResolved(),
 		parseBaseDir:      baseDir,
 		originDescription: originDescription,
 	}
+	if !c.resolved {
+		c.tree = tree
+	}
+	return c
+}
+
+// sourceTree is the tree a merge or a resolve starts from: the unresolved
+// source while there is one, else the resolved values.
+func (c *Config) sourceTree() *resolver.Tree {
+	if c.tree != nil {
+		return c.tree
+	}
+	return resolver.TreeFromObject(c.root)
 }
 
 // ── path resolution ──────────────────────────────────────────────
 
-func (c *Config) lookup(path string) (resolver.Val, bool) {
-	if path == "" {
-		panicConfig(path, "empty path")
-	}
-	segments := splitPath(path)
-	v, ok := lookupSegments(c.root, segments)
-	if !c.resolved && ok && isUnresolvedPlaceholder(v) {
-		panicNotResolved(path)
-	}
-	return v, ok
-}
-
-// lookupSoft is like lookup but returns (nil, false) for unresolved placeholders
-// instead of panicking.  Used by GetXxxOption getters which must not panic
-// on unresolved paths.
+// lookupSoft is the value at path for the GetXxxOption getters, which do not
+// say why there is none: false when nothing is there, and also when the value
+// there is not resolved.
 func (c *Config) lookupSoft(path string) (resolver.Val, bool) {
 	if path == "" {
 		panicConfig(path, "empty path")
 	}
-	segments := splitPath(path)
-	v, ok := lookupSegments(c.root, segments)
-	if !c.resolved && ok && isUnresolvedPlaceholder(v) {
+	v, _, found := c.root.At(splitPath(path))
+	if found != resolver.FoundValue || !c.isResolvedValue(v) {
 		return nil, false
 	}
-	return v, ok
+	return v, true
 }
 
-// isUnresolvedPlaceholder reports whether v is (or directly contains) an
-// unresolved substitution / concat placeholder.  Used by lookup() to convert
-// getter access into an ErrNotResolved-wrapped panic.
-func isUnresolvedPlaceholder(v resolver.Val) bool {
-	if v == nil {
-		return false
-	}
-	switch vv := v.(type) {
-	case *resolver.ObjectVal:
-		return resolver.ContainsPlaceholders(vv)
-	default:
-		// Wrap as a single-key object to reuse the existing recursive walker.
-		// Synthetic key "$" is invisible to the caller.
-		wrap := resolver.NewObjectVal()
-		wrap.Set("$", vv)
-		return resolver.ContainsPlaceholders(wrap)
-	}
-}
-
-// panicNotResolved panics with a *ConfigError whose error chain includes
-// ErrNotResolved (for errors.Is matching).
-func panicNotResolved(path string) {
-	panic(&ConfigError{
-		Path:    path,
-		Message: "value is not resolved (call Resolve() first)",
-		cause:   ErrNotResolved,
-	})
+// isResolvedValue reports whether v, a value of c, holds nothing unresolved.
+func (c *Config) isResolvedValue(v resolver.Val) bool {
+	return c.resolved || !resolver.ContainsPlaceholders(v)
 }
 
 func splitPath(path string) []string {
@@ -185,24 +166,6 @@ func splitPath(path string) []string {
 	return segments
 }
 
-func lookupSegments(obj *resolver.ObjectVal, segments []string) (resolver.Val, bool) {
-	if obj == nil || len(segments) == 0 {
-		return nil, false
-	}
-	v, ok := obj.Get(segments[0])
-	if !ok {
-		return nil, false
-	}
-	if len(segments) == 1 {
-		return v, true
-	}
-	child, ok2 := v.(*resolver.ObjectVal)
-	if !ok2 {
-		return nil, false
-	}
-	return lookupSegments(child, segments[1:])
-}
-
 // ── Has / Keys ────────────────────────────────────────────────────
 
 // IsResolved reports whether the Config's value tree contains any unresolved
@@ -213,20 +176,18 @@ func (c *Config) IsResolved() bool {
 	if c.resolved {
 		return true
 	}
-	// re-check (defensive) in case priorValues mutation outpaced the flag.
 	return !resolver.ContainsPlaceholders(c.root)
 }
 
-// Has returns true if the path exists, including when the value is null.
-// Unresolved-but-present keys return true (the key exists, value just isn't
-// resolved yet).  Bypasses lookup() / lookupSoft() to avoid placeholder panic.
+// Has returns true if the path exists, including when the value is null or
+// not resolved yet. It never panics: a path below an unresolved value, which
+// may or may not exist, is false.
 func (c *Config) Has(path string) bool {
 	if path == "" {
 		return false
 	}
-	segments := splitPath(path)
-	_, ok := lookupSegments(c.root, segments)
-	return ok
+	_, _, found := c.root.At(splitPath(path))
+	return found == resolver.FoundValue
 }
 
 // Keys returns the direct child key names of the current object.
@@ -239,20 +200,16 @@ func (c *Config) Keys() []string {
 
 // ── scalar getters ────────────────────────────────────────────────
 
-func (c *Config) getScalar(path string) *resolver.ScalarVal {
-	v, ok := c.lookup(path)
-	if !ok {
-		panicConfig(path, "key not found")
+// must is v, or a panic with err (a *ConfigError): the panicking getters are
+// their E forms.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
 	}
-	sv, ok := v.(*resolver.ScalarVal)
-	if !ok {
-		panicConfig(path, fmt.Sprintf("expected scalar, got %T", v))
-	}
-	if sv.Type == resolver.ScalarNull {
-		panicConfig(path, "value is null")
-	}
-	return sv
+	return v
 }
+
+func (c *Config) getScalar(path string) *resolver.ScalarVal { return must(c.getScalarE(path)) }
 
 // GetString returns the scalar at path as its string form. It panics with
 // *ConfigError on a missing, null, non-scalar or unresolved value; see
@@ -866,44 +823,14 @@ func invalidPeriod(s string) error {
 // (nil, false) when the path is missing or the value cannot be converted.
 // The caller must NOT call this when the path is expected to panic (use getArray).
 func (c *Config) lookupArray(path string) (*resolver.ArrayVal, bool) {
-	v, ok := c.lookupSoft(path)
-	if !ok {
-		return nil, false
+	if path == "" {
+		panicConfig(path, "empty path")
 	}
-	// S15: try numeric-object → array conversion before the type check.
-	if obj, isObj := v.(*resolver.ObjectVal); isObj {
-		if converted, convOK := resolver.NumericObjectToArray(obj); convOK {
-			return converted, true
-		}
-		// Non-eligible object (empty or no int keys) → not an array.
-		return nil, false
-	}
-	arr, isArr := v.(*resolver.ArrayVal)
-	if !isArr {
-		return nil, false
-	}
-	return arr, true
+	arr, err := c.getArrayE(path)
+	return arr, err == nil
 }
 
-func (c *Config) getArray(path string) *resolver.ArrayVal {
-	v, ok := c.lookup(path)
-	if !ok {
-		panicConfig(path, "key not found")
-	}
-	// S15: if the value is a numerically-indexed object, attempt conversion to
-	// an array before the type check.  Non-eligible objects (empty, no int keys)
-	// fall through to the panic below — preserving existing error semantics.
-	if obj, isObj := v.(*resolver.ObjectVal); isObj {
-		if converted, convOK := resolver.NumericObjectToArray(obj); convOK {
-			return converted
-		}
-	}
-	arr, ok := v.(*resolver.ArrayVal)
-	if !ok {
-		panicConfig(path, fmt.Sprintf("expected array, got %T", v))
-	}
-	return arr
-}
+func (c *Config) getArray(path string) *resolver.ArrayVal { return must(c.getArrayE(path)) }
 
 // GetStringSlice returns the array at path as a []string. It panics with
 // *ConfigError on a missing or non-array value or a non-scalar element; see
@@ -1016,17 +943,7 @@ func (c *Config) GetIntSliceOption(path string) Option[[]int] {
 
 // GetConfig returns the object at path as a *Config scoped to it. It panics
 // with *ConfigError on a missing or non-object value; see GetConfigE.
-func (c *Config) GetConfig(path string) *Config {
-	v, ok := c.lookup(path)
-	if !ok {
-		panicConfig(path, "key not found")
-	}
-	obj, ok := v.(*resolver.ObjectVal)
-	if !ok {
-		panicConfig(path, fmt.Sprintf("expected object, got %T", v))
-	}
-	return newConfig(obj)
-}
+func (c *Config) GetConfig(path string) *Config { return must(c.GetConfigE(path)) }
 
 // GetConfigOption is like GetConfig but returns None instead of panicking,
 // including for a null value.
@@ -1108,24 +1025,25 @@ func (c *Config) Resolve(opts ResolveOptions) (*Config, error) {
 			originDescription: c.originDescription,
 		}, nil
 	}
-	res, err := resolver.ResolveTree(c.root, resolver.Options{
+	tree := c.sourceTree()
+	res, err := resolver.ResolveTree(tree, resolver.Options{
 		BaseDir:              c.parseBaseDir,
 		UseSystemEnvironment: opts.UseSystemEnvironment(),
 		AllowUnresolved:      opts.AllowUnresolved(),
 	})
 	if err != nil {
-		wrapped := wrapResolveError(err)
-		if re, ok := wrapped.(*ResolveError); ok && re.FilePath == "" {
-			re.OriginDescription = c.originDescription
-		}
-		return nil, wrapped
+		return nil, wrapResolveError(err, "", c.originDescription)
 	}
-	return &Config{
+	out := &Config{
 		root:              res.Root,
 		resolved:          !resolver.ContainsPlaceholders(res.Root),
 		parseBaseDir:      c.parseBaseDir,
 		originDescription: c.originDescription,
-	}, nil
+	}
+	if !out.resolved {
+		out.tree = tree
+	}
+	return out, nil
 }
 
 // filterByReceiverShape walks `resolved` and keeps only keys/paths that
@@ -1135,10 +1053,7 @@ func (c *Config) Resolve(opts ResolveOptions) (*Config, error) {
 // context, but the path "belonged to" the receiver).  Where `shape` had
 // an object, recurse: keep only keys present in shape's object.
 func filterByReceiverShape(resolved, shape *resolver.ObjectVal) *resolver.ObjectVal {
-	out := resolver.NewObjectVal()
-	if shape == nil {
-		return out
-	}
+	out := resolved.EmptyLike(shape)
 	for _, k := range shape.Keys() {
 		rv, has := resolved.Get(k)
 		if !has {
@@ -1152,8 +1067,8 @@ func filterByReceiverShape(resolved, shape *resolver.ObjectVal) *resolver.Object
 				continue
 			}
 			// Shape was object, resolved is non-object — composition barrier
-			// replaced receiver's object with source's scalar.  Take resolved
-			// verbatim (receiver's type lost at merge, source's value kept).
+			// replaced receiver's object with source's scalar, or the object
+			// is still being merged (allowUnresolved).  Take resolved verbatim.
 		}
 		// Shape was non-object (scalar/array/placeholder) → keep the resolved
 		// value at this path verbatim.
@@ -1188,13 +1103,13 @@ func (c *Config) ResolveWith(source *Config, opts ResolveOptions) (*Config, erro
 		}, nil
 	}
 	// Capture receiver's shape (the pre-merge tree) for recursive filtering.
-	shape := c.root
+	receiver := c.sourceTree()
+	shape := receiver.KeyShape()
 	// Merge source as fallback (lookup-only effect) then resolve.
-	var mergeWith *resolver.ObjectVal
+	merged := receiver
 	if source != nil {
-		mergeWith = source.root
+		merged = resolver.MergeTrees(receiver, resolver.TreeFromObject(source.root))
 	}
-	merged := resolver.MergeUnresolved(c.root, mergeWith)
 	res, err := resolver.ResolveTree(merged, resolver.Options{
 		BaseDir:              c.parseBaseDir,
 		UseSystemEnvironment: opts.UseSystemEnvironment(),
@@ -1202,28 +1117,24 @@ func (c *Config) ResolveWith(source *Config, opts ResolveOptions) (*Config, erro
 		DeferDepthCheck:      true, // checked below, on what the caller receives
 	})
 	if err != nil {
-		wrapped := wrapResolveError(err)
-		if re, ok := wrapped.(*ResolveError); ok && re.FilePath == "" {
-			re.OriginDescription = c.originDescription
-		}
-		return nil, wrapped
+		return nil, wrapResolveError(err, "", c.originDescription)
 	}
 	// Filter recursively by receiver's pre-merge shape — keeps only paths that
 	// existed in the receiver, at any nesting depth.
 	filtered := filterByReceiverShape(res.Root, shape)
 	if err := res.CheckDepth(filtered); err != nil {
-		wrapped := wrapResolveError(err)
-		if re, ok := wrapped.(*ResolveError); ok && re.FilePath == "" {
-			re.OriginDescription = c.originDescription
-		}
-		return nil, wrapped
+		return nil, wrapResolveError(err, "", c.originDescription)
 	}
-	return &Config{
+	out := &Config{
 		root:              filtered,
 		resolved:          !resolver.ContainsPlaceholders(filtered),
 		parseBaseDir:      c.parseBaseDir,
 		originDescription: c.originDescription,
-	}, nil
+	}
+	if !out.resolved {
+		out.tree = receiver
+	}
+	return out, nil
 }
 
 // ── renderJSON ────────────────────────────────────────────────────
@@ -1420,8 +1331,8 @@ func writeValJSON(sb *strings.Builder, v resolver.Val) error {
 //
 // Per E12 § "Composition" (decision 5):
 //   - Receiver's keys win.
-//   - Accepts resolved AND unresolved operands. Result is unresolved iff
-//     either operand is unresolved.
+//   - Accepts resolved AND unresolved operands. The result is unresolved
+//     when a value that is not overridden is.
 //   - Substitution placeholders survive merge unchanged. Substitution
 //     lookup at Resolve() time uses the merged tree.
 //   - Non-object collision captures fallback's value as a prior for cross-
@@ -1438,11 +1349,18 @@ func (c *Config) WithFallback(fallback *Config) *Config {
 	if fallback == nil || fallback.root == nil {
 		return c
 	}
-	merged := resolver.MergeUnresolved(c.root, fallback.root)
-	return &Config{
-		root:              merged,
-		resolved:          c.resolved && fallback.resolved && !resolver.ContainsPlaceholders(merged),
-		parseBaseDir:      c.parseBaseDir,
-		originDescription: c.originDescription,
+	// Merges the source trees (§8.3): after a partial resolve, the result
+	// starts over from the source, so a path that had resolved reads as
+	// unresolved again until the next Resolve, which gives the same final
+	// values.
+	if c.tree == nil && fallback.tree == nil {
+		return &Config{
+			root:              resolver.MergeResolved(c.root, fallback.root),
+			resolved:          true,
+			parseBaseDir:      c.parseBaseDir,
+			originDescription: c.originDescription,
+		}
 	}
+	merged := resolver.MergeTrees(c.sourceTree(), fallback.sourceTree())
+	return newTreeConfig(merged, c.parseBaseDir, c.originDescription)
 }

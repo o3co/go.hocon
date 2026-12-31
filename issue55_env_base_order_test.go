@@ -27,8 +27,7 @@ import (
 //
 // Before this fix go.hocon was the odd one out for the scalar form only — the
 // bare lookup lived inside the S14c.2 original-path block and therefore ran
-// before the full-base lookup at the bottom of resolveSubst. The list form
-// (`${a.b[]}`, resolveEnvList) already tried full first, so the two forms
+// before the full-base lookup. The list form (`${a.b[]}`) already tried full first, so the two forms
 // disagreed with each other as well as with ts/rs/py.
 //
 // These names cannot be set from a shell (POSIX env names are

@@ -15,7 +15,7 @@
 // cmd/hocon-json use it, and compare the category exactly.
 //
 // go.hocon raises an undefined substitution, a cycle, a concatenation of
-// mismatched kinds (Lightbend's WrongType), its own resolution bounds and some
+// mismatched kinds (Lightbend's WrongType), a §10.3 resolution limit and some
 // load-time failures all as a ResolveError, told apart by the message; an error
 // that matches none of them is None, which equals no expected category.
 package errcategory
@@ -62,6 +62,10 @@ func ByName(name string) (Category, bool) {
 // spec reference after it.
 const arrayAtRoot = "document has type array rather than object at file root"
 
+// LimitText is what the message of a §10.3 ResolutionLimit error must contain
+// (resolution-model §10.3 "The error"). go-C raises it; nothing does yet.
+const LimitText = "resolution limit exceeded after a cycle break"
+
 // loadTime are the starts of the ResolveErrors raised while loading an include:
 // §0's parse-error category covers load-time failures, a missing required
 // include among them.
@@ -93,9 +97,7 @@ func Of(err error) Category {
 	case errors.As(err, &re):
 		m := re.Message
 		switch {
-		case m == "unresolved substitution", m == "unresolved self-referential substitution",
-			strings.HasPrefix(m, "required env-var list "):
-			// a self-reference with no prior value is undefined, not a cycle;
+		case m == "unresolved substitution", strings.HasPrefix(m, "required env-var list "):
 			// a required ${X[]} with no X_0 element is undefined (S13c.3)
 			return Resolve
 		case m == "circular reference detected":
@@ -103,9 +105,7 @@ func Of(err error) Category {
 		case strings.HasPrefix(m, "cannot concatenate "),
 			strings.HasPrefix(m, "included file has array at file root"):
 			return Type
-		case m == "substitution cycle too complex to resolve", strings.HasPrefix(m, "resolved value too large: "):
-			// go.hocon's own bounds on a resolve: its resolution-limit class,
-			// though they do not fire where the model's §10.3 limits do.
+		case strings.Contains(m, LimitText):
 			return ResolutionLimit
 		}
 		for _, p := range loadTime {

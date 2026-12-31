@@ -70,9 +70,10 @@ func (c *Config) Unmarshal(v any) error {
 // only objects), path may reference any node — object, array, or scalar — so
 // e.g. UnmarshalPath("servers", &[]Server{}) deserializes a list directly.
 //
-// Returns an error if the path is missing, if the value (or any nested value)
-// is an unresolved substitution (the error wraps ErrNotResolved, detectable via
-// errors.Is), or if the value cannot be unmarshalled into v.
+// Returns an error if the path is missing, if the value cannot be unmarshalled
+// into v, or if the value (or any nested value) is an unresolved substitution
+// (the error wraps ErrNotResolved, detectable via errors.Is; an object or a
+// list for a scalar v is a mismatch first).
 func (c *Config) UnmarshalPath(path string, v any) error {
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
@@ -81,11 +82,18 @@ func (c *Config) UnmarshalPath(path string, v any) error {
 	if path == "" {
 		return fmt.Errorf("hocon: UnmarshalPath requires a non-empty path")
 	}
-	node, ok := lookupSegments(c.root, splitPath(path))
-	if !ok {
+	segments := splitPath(path)
+	node, depth, found := c.root.At(segments)
+	switch found {
+	case resolver.FoundMissing:
 		return fmt.Errorf("hocon: path %q: key not found", path)
+	case resolver.FoundNonObject:
+		return fmt.Errorf("hocon: path %q: hocon: expected object at %q, got %T", path, strings.Join(segments[:depth], "."), node)
+	case resolver.FoundNotResolved:
+		return fmt.Errorf("hocon: path %q is not resolved: %w", path, ErrNotResolved)
 	}
-	if !c.resolved && isUnresolvedPlaceholder(node) {
+	mismatch := isContainer(node) && isScalarTarget(rv.Elem().Type())
+	if !mismatch && !c.isResolvedValue(node) {
 		return fmt.Errorf("hocon: path %q is not resolved: %w", path, ErrNotResolved)
 	}
 	// Name the requested path: nested failures already name their field /
@@ -94,6 +102,32 @@ func (c *Config) UnmarshalPath(path string, v any) error {
 		return fmt.Errorf("hocon: path %q: %w", path, err)
 	}
 	return nil
+}
+
+// isContainer reports an object, a list, or a merge kept unresolved with an
+// object on top: whatever is unresolved in it, it is not a scalar, so
+// decoding it into one is a type mismatch, as for the scalar getters.
+func isContainer(v resolver.Val) bool {
+	switch t := v.(type) {
+	case *resolver.ObjectVal, *resolver.ArrayVal:
+		return true
+	case *resolver.Kept:
+		return t.TopObject() != nil
+	}
+	return false
+}
+
+// isScalarTarget reports a type unmarshalVal reads from a scalar.
+func isScalarTarget(t reflect.Type) bool {
+	t = derefType(t)
+	if t == periodType {
+		return true
+	}
+	switch t.Kind() {
+	case reflect.Struct, reflect.Map, reflect.Slice, reflect.Interface, reflect.Pointer:
+		return false // a pointer is left only by a type that points to itself
+	}
+	return true
 }
 
 func unmarshalVal(val resolver.Val, target reflect.Value) error {
@@ -151,12 +185,9 @@ func unmarshalStruct(val resolver.Val, target reflect.Value) error {
 	// Period is a struct but reads from a scalar, through the same reader as
 	// GetPeriod.
 	if t == periodType {
-		sv, ok2 := val.(*resolver.ScalarVal)
-		if !ok2 {
-			if err := errIfUnresolved(val); err != nil {
-				return err
-			}
-			return fmt.Errorf("hocon: expected scalar for %v, got %T", t, val)
+		sv, err := scalarNode(val, t)
+		if err != nil {
+			return err
 		}
 		if sv.Type == resolver.ScalarNull {
 			return nil // null → field left unchanged, like other scalars
@@ -413,18 +444,13 @@ func valToAny(v resolver.Val) (any, error) {
 }
 
 // errIfUnresolved returns ErrNotResolved when val itself is an unresolved
-// substitution — a deferred parse, or a Resolve with AllowUnresolved, leaves
-// these in the tree — and nil otherwise. It is called only where a value is
-// not of the expected kind, so a resolved config pays nothing for it. The
-// check is shallow: an object or array that merely contains a placeholder is
-// a real type mismatch here, and its placeholders are reported when the
-// decoder reaches them inside a matching target.
+// value — a deferred parse, or a Resolve with AllowUnresolved, leaves these
+// in the tree — and nil otherwise. It is called only where a value is not of
+// the expected kind. The check is shallow: an object or array that merely
+// contains an unresolved value is a real type mismatch here, and what it
+// contains is reported when the decoder reaches it inside a matching target.
 func errIfUnresolved(val resolver.Val) error {
-	switch val.(type) {
-	case *resolver.ObjectVal, *resolver.ArrayVal:
-		return nil
-	}
-	if isUnresolvedPlaceholder(val) {
+	if _, kept := val.(*resolver.Kept); kept {
 		return ErrNotResolved
 	}
 	return nil
@@ -461,16 +487,27 @@ func unmarshalSlice(val resolver.Val, target reflect.Value) error {
 	return nil
 }
 
-func unmarshalScalar(val resolver.Val, target reflect.Value) error {
+// scalarNode is val as the scalar a target of type t reads.
+func scalarNode(val resolver.Val, t reflect.Type) (*resolver.ScalarVal, error) {
 	sv, ok := val.(*resolver.ScalarVal)
-	if !ok {
+	if ok {
+		return sv, nil
+	}
+	if !isContainer(val) {
 		if err := errIfUnresolved(val); err != nil {
-			return err
+			return nil, err
 		}
-		return fmt.Errorf("hocon: expected scalar for %v, got %T", target.Type(), val)
+	}
+	return nil, fmt.Errorf("hocon: expected scalar for %v, got %T", t, val)
+}
+
+func unmarshalScalar(val resolver.Val, target reflect.Value) error {
+	sv, err := scalarNode(val, target.Type())
+	if err != nil {
+		return err
 	}
 	if sv.Type == resolver.ScalarNull {
-		return nil // null → zero value
+		return nil // null leaves the target as it is
 	}
 
 	// time.Duration (underlying kind is int64): same reader as GetDuration.

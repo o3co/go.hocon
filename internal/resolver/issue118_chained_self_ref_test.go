@@ -27,7 +27,7 @@ import (
 // later tests.
 
 // TestIssue118_TwoStepChainStillWorks — chain length 2 (the pre-#118 working
-// case) must not regress under the extended save-trigger + fold-at-save logic.
+// case) must not regress.
 // Mirrors TestResolver_SelfReference but lives in the #118 suite so the
 // regression-prevention narrative is self-contained.
 func TestIssue118_TwoStepChainStillWorks(t *testing.T) {
@@ -127,9 +127,7 @@ obj = ${obj} { c = 3 }`)
 
 // TestIssue118_MultiSegmentChain — chain on a nested path (`r.x = ${r.x} [...]` × 3).
 // Before #118 this produced a "circular reference detected" error rather than the
-// stack overflow seen on top-level chains, but the bug class is the same: the
-// per-object priorValues got overwritten with a self-referential concat. Fixed
-// by extending the same fold-at-save logic to setPath.
+// stack overflow seen on top-level chains, but the bug class is the same.
 func TestIssue118_MultiSegmentChain(t *testing.T) {
 	res := resolve(t, `r.x = ["a"]
 r.x = ${r.x} ["b"]

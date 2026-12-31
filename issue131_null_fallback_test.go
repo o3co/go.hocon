@@ -16,7 +16,7 @@ import (
 
 // go.hocon#131 (Lightbend parity): explicit null values contributed by a
 // fallback config must remain visible keys in the resolved object. The resolver,
-// the merge (MergeUnresolved), and renderJSON all preserved the top-level
+// the merge, and renderJSON all preserved the top-level
 // `value = null` already; the defect was Unmarshal-only — for a map[string]any
 // target, valToAny returns an untyped Go nil, reflect.ValueOf(nil) is an invalid
 // Value, and SetMapIndex with an invalid value DELETES the entry rather than
