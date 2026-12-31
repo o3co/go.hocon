@@ -513,7 +513,7 @@ func corpusKeptForm(v resolver.Val) any {
 // corpora's rule (README "keptWeight", resolution-model §10.3), as the
 // resolver boundary computes it on the resolver's own values (a §5.5 result
 // weighed as its base).
-func corpusKeptWeight(v resolver.Val) int { return resolver.KeptWeight(v) }
+func corpusKeptWeight(v resolver.Val) int64 { return resolver.KeptWeight(v) }
 
 // corpusGetter is the getter probe (docs/fixture-conventions.md "Getter
 // assertions"), the string getter first.
@@ -598,7 +598,7 @@ func corpusModeFailures(mode string, want jsonObject, document string) []corpusF
 	kf, _ := objGet(want, "keptForm")
 	compare(failKeptForm, "keptForm", kf, corpusKeptForm(root))
 	kw, _ := objGet(want, "keptWeight")
-	compare(failKeptWeight, "keptWeight", kw, int64(corpusKeptWeight(root)))
+	compare(failKeptWeight, "keptWeight", kw, corpusKeptWeight(root))
 	return out
 }
 
@@ -673,8 +673,7 @@ var corpusRecordGaps = map[string]knownGap{}
 
 // corpusFamilyGaps, by set and family. None: since the resolver window
 // (o3co/xx.hocon#67) go.hocon gives every record's outcome, kept form, weight
-// and getters. The records §10.3's limits decide are in the go-C table
-// (goc_limits_test.go). An entry pins every kind the family's failing records
+// and getters. An entry pins every kind the family's failing records
 // fail with, how many fail, and the digest of which fail with which kinds
 // (corpusFailingDigest).
 var corpusFamilyGaps = map[string]corpusFamilyGap{}
@@ -773,13 +772,6 @@ func TestModelCorpora(t *testing.T) {
 			t.Errorf("known gap %s names no published record — fix or remove the entry", name)
 		}
 	}
-	for key := range goCNotRun {
-		if name, ok := strings.CutPrefix(key, "model-corpora/"); ok {
-			if _, ok := names[name]; !ok {
-				t.Errorf("go-C not-run entry %s names no published record — fix or remove the entry", key)
-			}
-		}
-	}
 	for family := range corpusFamilyGaps {
 		if !families[family] {
 			t.Errorf("known gap %s names no published family — fix or remove the entry", family)
@@ -795,14 +787,6 @@ func runCorpusFamily(t *testing.T, family string, recs []corpusRecord) {
 		}
 		t.Skipf("known gap, not run: %d records (%s)", len(recs), fgap.reason)
 	}
-	// A record in the go-C table is not run at all (goCNotRun).
-	var run []corpusRecord
-	for _, rec := range recs {
-		if _, skip := goCNotRun["model-corpora/"+rec.name]; !skip {
-			run = append(run, rec)
-		}
-	}
-	recs = run
 	results := make([][]corpusFailure, len(recs))
 	for i, rec := range recs {
 		results[i] = corpusRecordFailures(rec, corpusBudget)

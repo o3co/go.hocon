@@ -1105,17 +1105,20 @@ func (c *Config) ResolveWith(source *Config, opts ResolveOptions) (*Config, erro
 	// Capture receiver's shape (the pre-merge tree) for recursive filtering.
 	receiver := c.sourceTree()
 	shape := receiver.KeyShape()
-	// Merge source as fallback (lookup-only effect) then resolve.
-	merged := receiver
-	if source != nil {
-		merged = resolver.MergeTrees(receiver, resolver.TreeFromObject(source.root))
-	}
-	res, err := resolver.ResolveTree(merged, resolver.Options{
+	// Resolve with source as a fallback for lookups only.
+	ropts := resolver.Options{
 		BaseDir:              c.parseBaseDir,
 		UseSystemEnvironment: opts.UseSystemEnvironment(),
 		AllowUnresolved:      opts.AllowUnresolved(),
 		DeferDepthCheck:      true, // checked below, on what the caller receives
-	})
+	}
+	var res *resolver.Result
+	var err error
+	if source == nil {
+		res, err = resolver.ResolveTree(receiver, ropts)
+	} else {
+		res, err = resolver.ResolveTreeWith(receiver, resolver.TreeFromObject(source.root), ropts)
+	}
 	if err != nil {
 		return nil, wrapResolveError(err, "", c.originDescription)
 	}

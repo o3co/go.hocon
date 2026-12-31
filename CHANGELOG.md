@@ -95,11 +95,39 @@ substitution that meets only itself gives nothing.
   `c = ${?c}`, `c.y = ${?c}`, `c.y = ${c.y}` is a cycle. Take the
   self-reference off the cycle.
 
-The limits on the work after a cycle break (resolution-model §10.3) are not
-in this change; they come before the release. The interim guard of
-[#218](https://github.com/o3co/go.hocon/issues/218), with its errors
-`resolved value too large` and `substitution cycle too complex to resolve`, is
-gone with the old resolver.
+### Added — **BREAKING**: limits on the work after a cycle break (`ErrResolutionLimit`)
+
+A dense web of optional cycles, or a ring of references that doubles its value
+on each lap, can take work that theoretically has no useful bound. These
+limits are the ones xx.hocon sets for py, rs, ts and go.hocon (E24,
+resolution-model §10.3); Lightbend has none.
+
+- They count only after a cycle was broken by an optional substitution, until
+  the outermost substitution being resolved then is done: at most 100,000
+  substitutions resolved, and at most 10,000 units of value built for each
+  value of the document (a unit is a value, and a string adds one per 16
+  bytes). A config without such a cycle is never limited, nor is one whose
+  only cycles are substitutions that meet themselves (`x = ${?x}`).
+- Past a limit, parsing or `Resolve` fails with a `*ResolveError` that wraps
+  the new `ErrResolutionLimit`:
+  `resolution limit exceeded after a cycle break: more than 100000 lookups`.
+  No `${?…}` catches it, and there is no partial result.
+- They replace the interim guard of
+  [#218](https://github.com/o3co/go.hocon/issues/218), whose errors
+  `resolved value too large` and `substitution cycle too complex to resolve`
+  are gone with the old resolver.
+
+**Inputs that are now an error:** large rings of optional references written
+twice. `k0 = ${?k1}`, `k1 = ${?k2}`, …, `k39 = ${?k0}`, the 40 lines written
+twice, was `{}`. Written once, it still loads; or take one reference out of the
+ring.
+
+**Inputs that load again:** rings the interim guard stopped below these
+limits, such as 16 keys `a0 = [${?a1}, ${?a1}]`, …, written twice.
+
+The weight limit grows with the document and has no cap: a ring that doubles
+a string theoretically builds up to about 160 KB per value of the document
+before it stops.
 
 ### Changed — **BREAKING**: getters check the path and the type before whether a value is resolved
 

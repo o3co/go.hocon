@@ -266,20 +266,13 @@ func TestXXCorpusFixtures(t *testing.T) {
 	}
 }
 
-// corpusGaps are the corpus cases go.hocon does not pass yet, by group: the
-// §10.3 limits go-C ports after the resolver window (goc_limits_test.go). The
-// kind is the case's one outcome: failErrorExpected (an .error case that
+// corpusGaps are the corpus cases go.hocon does not pass yet, by group.
+// None at present. The kind is the case's one outcome: failErrorExpected (an .error case that
 // loads), failErrorCategory (it fails with another category; pinned to the pair
 // in corpusGapPins), failNotLimit (an o3co-limit case that fails with another
 // error), failStepError (a JSON case that fails to load) or failJSON (it loads,
 // to another value).
-var corpusGaps = map[string]map[string]knownGap{
-	"resolution-model": {
-		"rv142": {goCLimitsGap, []failureKind{failErrorExpected}},
-		"rv147": {goCLimitsGap, []failureKind{failErrorExpected}},
-		"rv149": {goCLimitsGap, []failureKind{failErrorExpected}},
-	},
-}
+var corpusGaps = map[string]map[string]knownGap{}
 
 // corpusGapPins are the exact errors some corpus gaps hold with, by group and
 // case ID: the gap holds only while its failure reports this error (pinVerdict),

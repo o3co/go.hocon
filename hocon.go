@@ -138,10 +138,13 @@ func wrapResolveError(err error, filePath, origin string) error {
 		return out
 	}
 	cause := re.Cause
-	if re.Kind == resolver.KindNotResolved {
+	switch re.Kind {
+	case resolver.KindNotResolved:
 		// resolution-model §8.2: a lookup that met a value kept unresolved;
 		// errors.Is(err, ErrNotResolved) detects it.
 		cause = ErrNotResolved
+	case resolver.KindLimit:
+		cause = ErrResolutionLimit // §10.3
 	}
 	return &ResolveError{
 		Message:           re.Message,

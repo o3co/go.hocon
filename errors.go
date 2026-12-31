@@ -107,3 +107,11 @@ func panicConfig(path, msg string) {
 // § "Getters on unresolved Config" pins this as a MUST.  Wrap via fmt.Errorf("...: %w", ErrNotResolved, ...) so callers
 // can use errors.Is(err, hocon.ErrNotResolved).
 var ErrNotResolved = errors.New("config: value is not resolved (call Resolve() first)")
+
+// ErrResolutionLimit is the Cause of the *ResolveError a resolve fails with
+// when the work after a cycle break passes a limit (xx.hocon
+// docs/resolution-model.md §10.3): a dense web of optional cycles, or a ring
+// of references that doubles its value on each lap. Detect it with
+// errors.Is(err, hocon.ErrResolutionLimit). A config without a cycle of
+// optional substitutions never meets it.
+var ErrResolutionLimit = errors.New("config: resolution limit exceeded")

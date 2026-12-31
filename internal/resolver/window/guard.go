@@ -8,8 +8,7 @@
 
 package window
 
-// The depth guard (go.hocon#233), in one place until go-C replaces the
-// resolver's bounds with §10.3's limits after a cycle break.
+// The depth guard (go.hocon#233), in one place.
 //
 // It is not a §10.3 limit: it protects Go's 1 GB goroutine stack, which the
 // runtime reports as an uncatchable `fatal error: stack overflow` when

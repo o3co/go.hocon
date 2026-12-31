@@ -48,6 +48,8 @@ const (
 	// KindNotResolved is a lookup that met a value kept unresolved under
 	// AllowUnresolved (resolution-model §8.2).
 	KindNotResolved
+	// KindLimit is a limit after a cycle break (resolution-model §10.3).
+	KindLimit
 )
 
 // Tree is an unresolved document: every assignment kept (includes expanded),
@@ -81,7 +83,7 @@ type Kept struct {
 	Parts    []Val
 	// weight is the §10.3 written-out weight of the kept form, computed on the
 	// resolver's values (a §5.5 result weighed as its base).
-	weight int
+	weight int64
 }
 
 func (k *Kept) val() {}
@@ -90,7 +92,7 @@ func (k *Kept) val() {}
 // scalar 1 + ⌊UTF-8 bytes / 16⌋, a list 1 + its items, an object 1 + its
 // fields, a kept value 1 + its parts. An object a substitution returned
 // (§5.5) is weighed as the object it wraps.
-func KeptWeight(v Val) int {
+func KeptWeight(v Val) int64 {
 	switch t := v.(type) {
 	case *Kept:
 		return t.weight
@@ -98,19 +100,19 @@ func KeptWeight(v Val) int {
 		if t.weight > 0 {
 			return t.weight
 		}
-		n := 1
+		n := int64(1)
 		for _, k := range t.keys {
 			n += KeptWeight(t.values[k])
 		}
 		return n
 	case *ArrayVal:
-		n := 1
+		n := int64(1)
 		for _, e := range t.Elements {
 			n += KeptWeight(e)
 		}
 		return n
 	case *ScalarVal:
-		return 1 + len(t.Raw)/16
+		return 1 + int64(len(t.Raw)/16)
 	}
 	return 1
 }
@@ -139,9 +141,21 @@ func BuildTree(root *parser.ObjectNode, opts Options) (*Tree, error) {
 // ResolveTree is phase 2: the resolved document. Under AllowUnresolved the
 // result may hold Kept values.
 func ResolveTree(t *Tree, opts Options) (*Result, error) {
+	return resolveTree(t, nil, opts)
+}
+
+// ResolveTreeWith resolves receiver with source as its fallback for lookups
+// (E12 decision 9; the caller keeps only the receiver's keys). The weight
+// limit counts the values of both, each as its own root (§10.3).
+func ResolveTreeWith(receiver, source *Tree, opts Options) (*Result, error) {
+	return resolveTree(MergeTrees(receiver, source), []window.Object{receiver.root, source.root}, opts)
+}
+
+func resolveTree(t *Tree, documents []window.Object, opts Options) (*Result, error) {
 	out, err := window.Resolve(t.root, window.Options{
 		LookupEnv:       lookupEnv(opts.UseSystemEnvironment),
 		AllowUnresolved: opts.AllowUnresolved,
+		Documents:       documents,
 	})
 	if err != nil {
 		return nil, translate(err, "")
@@ -439,7 +453,7 @@ func keptField(st []window.Val) Val {
 // (resolution-model §10.3).
 func (c *converter) field(st []window.Val) Val {
 	parts := make([]Val, len(st))
-	w := 0
+	w := int64(0)
 	for i, e := range st {
 		parts[i] = c.val(e, false)
 		w += c.weigher.Weight(e)
@@ -462,6 +476,8 @@ func translate(err error, filePath string) error {
 		kind = KindType
 	case window.KindNotResolved:
 		kind = KindNotResolved
+	case window.KindLimit:
+		kind = KindLimit
 	}
 	return &ResolveError{Message: we.Message, Path: we.Path, Line: we.Line, Col: we.Col, FilePath: filePath, Kind: kind}
 }
