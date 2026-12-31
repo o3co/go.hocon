@@ -175,6 +175,22 @@ func TestResolveWithKeepsTheFallbackBarrier(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 
+	// The receiver's null is below an object whose own merge is still open.
+	if deferred, err = hocon.ParseStringWithOptions("a.b = null\na = ${?u}\na.b.x = 1",
+		hocon.DefaultParseOptions().WithResolveSubstitutions(false)); err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err = deferred.ResolveWith(source, hocon.DefaultResolveOptions()); err != nil {
+		t.Fatal(err)
+	}
+	nested, err := hocon.ParseString("a.b.y = 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := resolved.WithFallback(nested).RenderJSONForTest(); got != `{"a":{"b":{"x":1}}}` {
+		t.Errorf("a null below an open merge: got %s", got)
+	}
+
 	// A null of the source is not the receiver's.
 	if deferred, err = hocon.ParseStringWithOptions("a = { x = 1 }\nb = ${v}",
 		hocon.DefaultParseOptions().WithResolveSubstitutions(false)); err != nil {

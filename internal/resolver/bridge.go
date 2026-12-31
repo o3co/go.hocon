@@ -244,17 +244,17 @@ func pendingView(o window.Object) *ObjectVal {
 // key whose top assignment is an object is walked into; any other key is a
 // null, which keeps its whole resolved value. An object of it is flagged when
 // the tree's own assignments may hide a fallback's.
-func (t *Tree) KeyShape() *ObjectVal { return keyShape(t.root, t.root.Flag()) }
+func (t *Tree) KeyShape() *ObjectVal { return keyShape(t.root, t.root.Flag(), false) }
 
-func keyShape(o window.Object, flag bool) *ObjectVal {
+// open is set below an object that has assignments below it: what those give
+// is not known here, so they may hide a fallback's.
+func keyShape(o window.Object, flag, open bool) *ObjectVal {
 	out := newObjectVal()
-	out.flag = flag
+	out.flag = flag || open
 	for _, k := range o.FieldKeys() {
 		st := o.GetField(k).Stack
 		if child, ok := st.Top().(window.Object); ok {
-			// One object says it itself; below it, anything may be a value
-			// that hides what is under it.
-			out.set(k, keyShape(child, st.Len() > 1 || child.Flag()))
+			out.set(k, keyShape(child, child.Flag(), open || st.Len() > 1))
 		} else {
 			out.set(k, &ScalarVal{Raw: "null", Type: ScalarNull})
 		}

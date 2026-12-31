@@ -728,7 +728,7 @@ func IndexKey(k string) (int, bool) {
 // indexKeyWithStack reports whether an index key of o has several assignments
 // left (`{ 0 = 1, 0 = ${?x} }`). While parsing, a list item cannot hold them
 // (the reference model refuses the case), so such an object waits as its own
-// piece, with its index keys only, and converts once resolved.
+// piece and converts once resolved; an object next to it merges with it first.
 func indexKeyWithStack(o Object) bool {
 	for _, k := range o.FieldKeys() {
 		if _, ok := IndexKey(k); ok && o.GetField(k).Stack.Len() > 1 {
@@ -736,17 +736,6 @@ func indexKeyWithStack(o Object) bool {
 		}
 	}
 	return false
-}
-
-// indexKeysOnly is o without the keys the conversion ignores.
-func indexKeysOnly(o Object) Object {
-	out := newFieldMap()
-	for _, k := range o.FieldKeys() {
-		if _, ok := IndexKey(k); ok {
-			out.Set(k, o.GetField(k))
-		}
-	}
-	return NewObj(out, o.Flag(), o.frozen())
 }
 
 // numericObjToList is the S15.3–S15.5 numeric-key conversion of an object:
@@ -851,7 +840,6 @@ func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) 
 	// Rule 0: an object next to a list is first converted to a list.
 	if lObj && rLst {
 		if atParse && indexKeyWithStack(lo) {
-			builder[len(builder)-1] = indexKeysOnly(lo)
 			return append(builder, right), nil
 		}
 		conv := numericObjToList(lo, !atParse)
@@ -861,7 +849,7 @@ func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) 
 		left, ll, lLst, lObj = conv, conv, true, false
 	} else if lLst && rObj {
 		if atParse && indexKeyWithStack(ro) {
-			return append(builder, indexKeysOnly(ro)), nil
+			return append(builder, right), nil
 		}
 		conv := numericObjToList(ro, !atParse)
 		if conv == nil {
@@ -870,12 +858,6 @@ func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) 
 		right, rl, rLst, rObj = conv, conv, true, false
 	}
 	if lObj && rObj { // rule 1: the right piece on top
-		if atParse && len(builder) > 1 {
-			if _, afterList := builder[len(builder)-2].(*Lst); afterList {
-				// left waits for its own conversion (indexKeyWithStack).
-				return append(builder, right), nil
-			}
-		}
 		st := fallback([]Val{right}, []Val{left}, !atParse, false)
 		builder[len(builder)-1] = st[0]
 		return builder, nil

@@ -1067,8 +1067,8 @@ func filterByReceiverShape(resolved, shape *resolver.ObjectVal) *resolver.Object
 				continue
 			}
 			// Shape was object, resolved is non-object — composition barrier
-			// replaced receiver's object with source's scalar.  Take resolved
-			// verbatim (receiver's type lost at merge, source's value kept).
+			// replaced receiver's object with source's scalar, or the object
+			// is still being merged (allowUnresolved).  Take resolved verbatim.
 		}
 		// Shape was non-object (scalar/array/placeholder) → keep the resolved
 		// value at this path verbatim.

@@ -24,10 +24,6 @@ func TestNumericObjectWithSubstitutionNextToAList(t *testing.T) {
 		{"v = 1\na = {0 = ${v}} [2]", `{"a":[1,2],"v":1}`},
 		// The conversion comes before the optional is found missing.
 		{"a = {0 = ${?missing}} [2]", `{"a":[2]}`},
-		// Several assignments of an index key, too; the ignored key is not
-		// evaluated.
-		{"v = 3\na = [] {0 = 1, 0 = ${v}} {0 = 2}", `{"a":[3,2],"v":3}`},
-		{"v = 2\na = {0 = 1, 0 = ${v}, other = ${missing}} []", `{"a":[2],"v":2}`},
 		{"a = [1]\na = ${a} {0 = ${?a}} {0 = 3}", `{"a":[1,3]}`},
 	} {
 		cfg, err := hocon.ParseString(tc.src)

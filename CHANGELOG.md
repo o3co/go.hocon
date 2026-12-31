@@ -34,8 +34,8 @@ functions and types of the API are the same.
   was `[1]`. Give the earlier value its own key.
 - `+=` inside a list value: `x = [{ k += 1 }]` was `[{ k = [1] }]` and is a
   `*ParseError`. Write `k = [1]`. An `include` inside a list, of a file that
-  leaves substitutions, is a `*ParseError` too (it was a `*ResolveError`): move the
-  include out of the list.
+  leaves substitutions, is a `*ParseError` too: move the include out of the
+  list.
 - A required substitution with no value below keys that a later line adds:
   `b = ${u}`, `b.c = 1` was `{ c = 1 }`. Write `${?u}`.
 - A required self-reference in a concatenation with nothing below it, though
@@ -70,12 +70,12 @@ functions and types of the API are the same.
   `[2, 3]` and gives `b.l = [3]`. The result can depend on which key is
   resolved first (`z = ${b.l}` on the first line gives `[1, 2, 3]`). Write the
   appends in one object, `b { l += 2, l += 3 }`, which gives `[1, 2, 3]`.
-- An index-keyed object next to a list is converted before its substitutions
-  resolve: `a = { 0 = ${?missing} } [2]` was an error and gives `[2]`, and
+- An object with index keys next to a list is converted on its own, while
+  parsing: `a = { 0 = ${?missing} } [2]` was an error and gives `[2]`, and
   with `v = { 0 = 1 }`, `a = ${v} { 0 = 2 } [3]` was `[2, 3]` and gives
   `[1, 2, 3]`.
-- Under `WithAllowUnresolved(true)`, a key whose assignments include an
-  undefined required substitution is unresolved as a whole:
+- Under `WithAllowUnresolved(true)`, a key with an undefined required
+  substitution that no later assignment hides is unresolved as a whole:
   `foo = { a = 5 }`, `foo = ${foo.a.b}`, `foo = { c = 1 }` was `{ c = 1 }`. A
   lookup through such a key that meets the unresolved value before it is
   decided fails the `Resolve` with an error that wraps `ErrNotResolved`.
@@ -104,7 +104,9 @@ gone with the old resolver.
 ### Changed — **BREAKING**: getters check the path and the type before whether a value is resolved
 
 The rules are xx.hocon E12 decision 12, on every Config, for `GetX`, `GetXE`,
-`GetXOption` and `Has`, and for `UnmarshalPath` into a scalar:
+`GetXOption` and `Has`, and for `UnmarshalPath` into a scalar (where `GetXE`
+gives an error, `GetXOption` gives none and `Has` is false for a path that
+cannot be followed):
 
 - A path below a missing key or a null is missing (`key not found`); a path
   below another scalar or a list is a type error: with `a = 1`,
