@@ -188,7 +188,7 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
   status: ✅ (backtick was accepted until xx.hocon#68 — the ✅ predating that fix was unverified for this member of the forbidden set)
 
 - **S8.2** `//` inside an unquoted string starts a comment — §Unquoted strings (L248)
-  tests: spec_phase5_test.go (TestSpec_S8_2_SlashSlashInUnquoted_Spec)
+  tests: spec_phase5_test.go (TestSpec_S8_2_SlashSlashInUnquoted_Spec); comment_start_in_substitution_test.go (inside `${…}`)
   status: ✅ — Fixed 2026-08-17 ([#76](https://github.com/o3co/go.hocon/issues/76)): the
   unquoted-token scan stops at `//`, so `foo = bar//baz` is the value "bar" followed by a
   comment (mirrors ts.hocon's `isUnquotedContinue`). A single `/` stays part of the token
