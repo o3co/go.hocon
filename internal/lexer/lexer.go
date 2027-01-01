@@ -608,8 +608,9 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			}
 			curText.WriteString(body)
 			if !curStarted {
-				curLine = qLine
-				curCol = qCol
+				if !hasLastDot {
+					curLine, curCol = qLine, qCol
+				}
 				curStarted = true
 			}
 
@@ -649,8 +650,9 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			}
 			pendingWs = ""
 			if !curStarted {
-				curLine = startLine // always same line as ${ (no newlines inside subst)
-				curCol = uCol
+				if !hasLastDot {
+					curLine, curCol = startLine, uCol // always the line of ${ (no newlines inside subst)
+				}
 				curStarted = true
 			}
 			// Read the unquoted run
@@ -669,15 +671,14 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 					return Token{Type: TokenError, Value: "empty segment in path", Line: startLine, Col: dotCol}
 				}
 				// Only whitespace between two dots: an element of its own.
-				curLine, curCol = startLine, dotCol
 			}
 			curText.WriteString(pendingWs)
 			pendingWs = ""
 			segments = append(segments, Segment{Text: curText.String(), Line: curLine, Col: curCol})
 			curText.Reset()
 			curStarted = false
-			curLine = 0
-			curCol = 0
+			// The next element starts right after the dot, whitespace included.
+			curLine, curCol = startLine, dotCol+1
 			lastDotLine = startLine
 			lastDotCol = dotCol
 			hasLastDot = true

@@ -1,6 +1,7 @@
 package lexer_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -524,6 +525,19 @@ func TestSegmentPositionWSConcat(t *testing.T) {
 	segs := substSegments(t, `${"a" "b"}`)
 	if len(segs) != 1 || segs[0].Text != "a b" || segs[0].Col != 3 {
 		t.Errorf("segs = %+v", segs)
+	}
+}
+
+// Whitespace after a dot is part of the element, which starts there.
+func TestSegmentPositionWSAfterDot(t *testing.T) {
+	for input, want := range map[string][]lexer.Segment{
+		"${a. b}":      {{Text: "a", Line: 1, Col: 3}, {Text: " b", Line: 1, Col: 5}},
+		"${a . \"b\"}": {{Text: "a ", Line: 1, Col: 3}, {Text: " b", Line: 1, Col: 6}},
+		"${ a.  .b}":   {{Text: "a", Line: 1, Col: 4}, {Text: "  ", Line: 1, Col: 6}, {Text: "b", Line: 1, Col: 9}},
+	} {
+		if segs := substSegments(t, input); !slices.Equal(segs, want) {
+			t.Errorf("%s: %+v, want %+v", input, segs, want)
+		}
 	}
 }
 
