@@ -328,7 +328,7 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
 ## S11. Path expressions
 
 - **S11.1** `.` outside quoted is a path separator — §Path expressions (L483)
-  tests: internal/parser/parser_test.go:38 (TestParser_DotNotation); config_test.go:152 (TestConfig_NestedPath); testdata/hocon/subst-tokenize/st05-unquoted-dot-chain.conf (fixture)
+  tests: internal/parser/parser_test.go:38 (TestParser_DotNotation); config_test.go:152 (TestConfig_NestedPath); testdata/hocon/subst-tokenize/st05-unquoted-dot-chain.conf (fixture); whitespace_next_to_dot_in_substitution_test.go
   status: ✅
 
 - **S11.2** `.` inside quoted is literal — §Path expressions (L484)

@@ -1,6 +1,7 @@
 package lexer_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -527,6 +528,19 @@ func TestSegmentPositionWSConcat(t *testing.T) {
 	}
 }
 
+// Whitespace after a dot is part of the element, which starts there.
+func TestSegmentPositionWSAfterDot(t *testing.T) {
+	for input, want := range map[string][]lexer.Segment{
+		"${a. b}":      {{Text: "a", Line: 1, Col: 3}, {Text: " b", Line: 1, Col: 5}},
+		"${a . \"b\"}": {{Text: "a ", Line: 1, Col: 3}, {Text: " b", Line: 1, Col: 6}},
+		"${ a.  .b}":   {{Text: "a", Line: 1, Col: 4}, {Text: "  ", Line: 1, Col: 6}, {Text: "b", Line: 1, Col: 9}},
+	} {
+		if segs := substSegments(t, input); !slices.Equal(segs, want) {
+			t.Errorf("%s: %+v, want %+v", input, segs, want)
+		}
+	}
+}
+
 func TestSegmentPositionEmptyKey(t *testing.T) {
 	segs := substSegments(t, `${""}`)
 	if len(segs) != 1 || segs[0].Text != "" || segs[0].Col != 3 {
@@ -993,78 +1007,19 @@ func TestSpecS8_8_NELAllowedInUnquoted(t *testing.T) {
 	}
 }
 
-// TestSpecS6_SubstBodyNBSPBeforeDot verifies that NBSP (U+00A0) inside ${...}
-// before a dot acts as inter-segment whitespace (discarded) rather than being
-// absorbed into the segment text. Spec §D: all three whitespace sites must route
-// through isHoconWhitespace. Status: ✅ (fixed in fix/s6-whitespace-expansion)
-func TestSpecS6_SubstBodyNBSPBeforeDot(t *testing.T) {
-	nbsp := string(rune(0x00A0))
-	input := "${foo" + nbsp + ".bar}"
-	segs := substSegments(t, input)
-	if len(segs) != 2 {
-		t.Fatalf("NBSP before dot: got %d segments, want 2: %v", len(segs), segs)
-	}
-	if segs[0].Text != "foo" {
-		t.Errorf("NBSP before dot: seg[0].Text=%q, want %q", segs[0].Text, "foo")
-	}
-	if segs[1].Text != "bar" {
-		t.Errorf("NBSP before dot: seg[1].Text=%q, want %q", segs[1].Text, "bar")
-	}
-}
-
-// TestSpecS6_SubstBodyZlBeforeDot verifies that line separator (U+2028, Zl)
-// inside ${...} before a dot acts as inter-segment whitespace (discarded) rather
-// than being absorbed into the segment text. Status: ✅ (fixed in #78 — isUnquotedSubstChar
-// now routes through isHoconWhitespace).
-func TestSpecS6_SubstBodyZlBeforeDot(t *testing.T) {
-	zl := string(rune(0x2028))
-	input := "${foo" + zl + ".bar}"
-	segs := substSegments(t, input)
-	if len(segs) != 2 {
-		t.Fatalf("Zl before dot: got %d segments, want 2: %v", len(segs), segs)
-	}
-	if segs[0].Text != "foo" {
-		t.Errorf("Zl before dot: seg[0].Text=%q, want %q", segs[0].Text, "foo")
-	}
-	if segs[1].Text != "bar" {
-		t.Errorf("Zl before dot: seg[1].Text=%q, want %q", segs[1].Text, "bar")
-	}
-}
-
-// TestSpecS6_SubstBodyVtabBeforeDot verifies that vertical tab (U+000B) inside
-// ${...} before a dot acts as inter-segment whitespace (discarded) rather than
-// being absorbed into the segment text. Status: ✅ (fixed in #78 — isUnquotedSubstChar
-// now routes through isHoconWhitespace).
-func TestSpecS6_SubstBodyVtabBeforeDot(t *testing.T) {
-	input := "${foo\x0b.bar}"
-	segs := substSegments(t, input)
-	if len(segs) != 2 {
-		t.Fatalf("vtab before dot: got %d segments, want 2: %v", len(segs), segs)
-	}
-	if segs[0].Text != "foo" {
-		t.Errorf("vtab before dot: seg[0].Text=%q, want %q", segs[0].Text, "foo")
-	}
-	if segs[1].Text != "bar" {
-		t.Errorf("vtab before dot: seg[1].Text=%q, want %q", segs[1].Text, "bar")
-	}
-}
-
-// TestSpecS6_SubstBodyBOMBeforeDot verifies that BOM (U+FEFF) inside ${...}
-// before a dot acts as inter-segment whitespace (discarded) rather than being
-// absorbed into the segment text. Status: ✅ (fixed in #78 — isUnquotedSubstChar
-// now routes through isHoconWhitespace).
-func TestSpecS6_SubstBodyBOMBeforeDot(t *testing.T) {
-	bom := string(rune(0xFEFF))
-	input := "${foo" + bom + ".bar}"
-	segs := substSegments(t, input)
-	if len(segs) != 2 {
-		t.Fatalf("BOM before dot: got %d segments, want 2: %v", len(segs), segs)
-	}
-	if segs[0].Text != "foo" {
-		t.Errorf("BOM before dot: seg[0].Text=%q, want %q", segs[0].Text, "foo")
-	}
-	if segs[1].Text != "bar" {
-		t.Errorf("BOM before dot: seg[1].Text=%q, want %q", segs[1].Text, "bar")
+// TestSpecS6_SubstBodyWhitespaceSet verifies that inside ${...} every HOCON
+// whitespace character acts as one: dropped before the `}`, and before a dot
+// part of the segment it follows (E13, xx.hocon#199).
+func TestSpecS6_SubstBodyWhitespaceSet(t *testing.T) {
+	for _, r := range []rune{' ', '\t', 0x000B, 0x00A0, 0x2028, 0xFEFF} {
+		ws := string(r)
+		if segs := substSegments(t, "${foo"+ws+"}"); len(segs) != 1 || segs[0].Text != "foo" {
+			t.Errorf("%U before '}': got %v, want foo", r, segs)
+		}
+		segs := substSegments(t, "${foo"+ws+".bar}")
+		if len(segs) != 2 || segs[0].Text != "foo"+ws || segs[1].Text != "bar" {
+			t.Errorf("%U before a dot: got %v, want %q and bar", r, segs, "foo"+ws)
+		}
 	}
 }
 
