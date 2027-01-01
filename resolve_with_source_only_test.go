@@ -143,6 +143,21 @@ func TestWhatAPartialResolveWithLeftIsADocumentOfItsOwn(t *testing.T) {
 	}
 }
 
+// Lightbend has no answer here (ConfigException.BugOrBroken).
+func TestPiecesThatDoNotJoinYetAreKept(t *testing.T) {
+	for _, tc := range []struct{ receiver, source, fallback, want string }{
+		// never joined: a later value hides it
+		{"x = ${a}[1]\nx = ${b}\ny = ${m}", "a = 2\nb = 5", "m = 3", `{"m":3,"x":5,"y":3}`},
+		// joined once the object can be read as a list
+		{"x = ${l}{0 = 1, 0 = ${m}}", "l = [7]", "m = 2", `{"m":2,"x":[7,2]}`},
+	} {
+		got, err := partly(t, tc.receiver, tc.source).WithFallback(sourceConfig(t, tc.fallback)).Resolve(hermetic)
+		if got := outcome(t, got, err); got != tc.want {
+			t.Errorf("%q with %q: got %s, want %s", tc.receiver, tc.source, got, tc.want)
+		}
+	}
+}
+
 // partly is receiver resolved with source as far as it goes, something left.
 func partly(t *testing.T, receiver, source string) *hocon.Config {
 	t.Helper()
