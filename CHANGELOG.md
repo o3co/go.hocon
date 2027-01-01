@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING: an include that is not closed, or that is followed by
+  something else on its line, is a `*ParseError`
+  ([xx.hocon#129](https://github.com/o3co/xx.hocon/issues/129)).** Most of
+  these used to load; Lightbend rejects them.
+  - Each `(` needs its `)`, and no more: `include required("x.conf"` and
+    `include required("x.conf"))` are errors.
+  - A newline, a `,`, a `}` or the end of the document must follow:
+    `include "x.conf" b = 2` is an error. **Workaround**: a comma or a newline
+    before `b`.
 ### Fixed — `adapters`: a deeply nested document ended the process ([#234](https://github.com/o3co/go.hocon/issues/234))
 
 - **`adapters/json5` had no nesting limit of its own.** Its decoder recursed

@@ -57,13 +57,6 @@ func TestIncludeFile_NonStringArgument(t *testing.T) {
 	}
 }
 
-// Note: `TestIncludeFile_MissingClosingParen` and `TestIncludeRequired_MissingOuterClosingParen`
-// were removed in xx.hocon#34 / go.hocon#100. The Option C migration adopts ts.hocon's
-// permissive include-arg handling (skip-until-newline after consuming the path string),
-// which matches Lightbend's lenient behavior. Inputs like `include file("foo"` and
-// `include required(file("foo")` now parse successfully with the resolved path; missing
-// trailing `)` is no longer a strict-spec violation in this impl.
-
 // TestIncludeFile_DoesNotSilentlyMaskMalformedIncludes asserts that the
 // post-#34 parser does NOT silently swallow real statement-boundary tokens
 // (`,` / `=` / `{` / `}` / identifiers / numbers) while scanning forward
@@ -104,59 +97,18 @@ func TestIncludeFile_DoesNotSilentlyMaskMalformedIncludes(t *testing.T) {
 	}
 }
 
-// TestIncludeFile_DoesNotConsumeNextFieldOnSameLine asserts that the post-path
-// noise loop in parseInclude only consumes trailing `)` close-paren tokens —
-// NOT arbitrary tokens that look like the start of the next field. HOCON
-// allows field separator omission on the same line (see `skipSeparator` in
-// parser.go), so `include file("a") b = "x"` is a valid two-field document.
-// Pre-fix, the post-path loop scanned until newline/`}`/EOF/comma, silently
-// consuming `b = "x"` and dropping the field. Copilot review on PR#101
-// flagged the symmetric pre/post-path bug; this test pins the post-path fix.
-func TestIncludeFile_DoesNotConsumeNextFieldOnSameLine(t *testing.T) {
-	cases := []struct {
-		label string
-		src   string
-	}{
-		{"file-then-trailing-field-same-line", `include file("a") b = "x"`},
-		{"required-file-then-trailing-field-same-line", `include required(file("a")) b = "x"`},
-		{"required-quoted-then-trailing-field-same-line", `include required("a") b = "x"`},
-	}
-	for _, tc := range cases {
-		tc := tc
-		t.Run(tc.label, func(t *testing.T) {
-			root, err := parser.Parse(tc.src)
-			// Parse should succeed at the syntax layer (include resolution
-			// happens later in the resolver). Even if include resolution would
-			// fail (no such file), parser.Parse is responsible only for AST
-			// construction.
-			if err != nil {
-				t.Fatalf("Parse(%q): unexpected parse error: %v", tc.src, err)
-			}
-			// We expect exactly 2 root fields: the include + the `b` field.
-			// (The include node is stored as a FieldNode with an IncludeNode
-			// value; the `b` field is a regular FieldNode with key ["b"].)
-			if len(root.Fields) != 2 {
-				keys := make([]string, 0, len(root.Fields))
-				for _, f := range root.Fields {
-					if len(f.Key) > 0 {
-						keys = append(keys, f.Key[0])
-					} else {
-						keys = append(keys, "<include>")
-					}
-				}
-				t.Errorf("Parse(%q): expected 2 root fields (include + b), got %d (keys: %v)", tc.src, len(root.Fields), keys)
-			}
-			// The `b` field must be present in the root.
-			foundB := false
-			for _, f := range root.Fields {
-				if len(f.Key) == 1 && f.Key[0] == "b" {
-					foundB = true
-					break
-				}
-			}
-			if !foundB {
-				t.Errorf("Parse(%q): expected `b` field in root, got: %#v", tc.src, root.Fields)
-			}
-		})
+// TestIncludeFile_RejectsNextFieldOnSameLine asserts that a field after an
+// include on the same line without a comma is an error at that field
+// (o3co/xx.hocon#129), and is not silently dropped (go.hocon#101 review).
+func TestIncludeFile_RejectsNextFieldOnSameLine(t *testing.T) {
+	for _, src := range []string{
+		`include file("a") b = "x"`,
+		`include required(file("a")) b = "x"`,
+		`include required("a") b = "x"`,
+	} {
+		_, err := parser.Parse(src)
+		if err == nil || !strings.Contains(err.Error(), `got "b"`) {
+			t.Errorf("Parse(%q): want an error at `b`, got %v", src, err)
+		}
 	}
 }

@@ -144,6 +144,9 @@ type parser struct {
 	lexErr  error // first TokenError the lexer produced; see Parse
 	// depth is the nesting depth of the value being parsed (MaxNestingDepth).
 	depth int
+	// parens are the first three parentheses in the unquoted tokens consumed
+	// since parseInclude last reset it; an include opens at most two.
+	parens string
 }
 
 // enter adds levels of nesting for the value about to be parsed at
@@ -163,6 +166,16 @@ func (p *parser) leave(levels int) {
 }
 
 func (p *parser) advance() {
+	if p.current.Type == lexer.TokenString && !p.current.IsQuoted {
+		for _, c := range p.current.Value {
+			if len(p.parens) == 3 {
+				break
+			}
+			if c == '(' || c == ')' {
+				p.parens += string(c)
+			}
+		}
+	}
 	p.current = p.lex.Next()
 	if p.current.Type == lexer.TokenError && p.lexErr == nil {
 		p.lexErr = newError(p.current.Line, p.current.Col, "%s", p.current.Value)
@@ -304,12 +317,7 @@ func (p *parser) skipSeparator() {
 }
 
 // onlyClosingParens reports whether `s` is a non-empty string consisting
-// solely of `)` characters. Used by parseInclude's post-path noise loop to
-// consume trailing `)` close-paren tokens (`)`, `))`, etc.) without
-// swallowing arbitrary tokens that may be the start of the next field —
-// HOCON allows field separator omission on the same line, so a too-broad
-// post-path skip would silently drop real data (go.hocon#101 Copilot
-// review).
+// solely of `)` characters.
 func onlyClosingParens(s string) bool {
 	if s == "" {
 		return false
@@ -390,7 +398,49 @@ func (p *parser) skipToIncludePath(directiveLine, directiveCol int, directiveLab
 	}
 }
 
+// parseInclude parses an include up to its end: it has one `(` and one `)` per
+// `required`, `file` and `package`, and a newline, `,`, `}` or the end of the
+// document follows (o3co/xx.hocon#129).
 func (p *parser) parseInclude() (*IncludeNode, error) {
+	p.parens = ""
+	inc, err := p.parseIncludeArgument()
+	if err != nil {
+		return nil, err
+	}
+	open := 0
+	if inc.Required {
+		open++
+	}
+	if inc.IsFile || inc.IsPackage {
+		open++
+	}
+	if p.parens != strings.Repeat("(", open) {
+		return nil, newError(inc.line, inc.col, "expected one '(' after each include qualifier")
+	}
+
+	// `))` lexes as one token, `) )` as two; `)x` closes nothing.
+	for p.current.Type == lexer.TokenString && !p.current.IsQuoted && onlyClosingParens(p.current.Value) {
+		closed := len(p.current.Value)
+		if closed > open {
+			return nil, newError(p.current.Line, p.current.Col+open, "unexpected ')' after the include")
+		}
+		open -= closed
+		p.advance()
+	}
+	expected := "a newline or ',' after the include"
+	if open > 0 {
+		expected = "')' to close the include"
+	} else {
+		switch p.current.Type {
+		case lexer.TokenNewline, lexer.TokenComma, lexer.TokenRBrace, lexer.TokenEOF:
+			return inc, nil
+		}
+	}
+	return nil, newError(p.current.Line, p.current.Col, "expected %s, got %q", expected, p.current.Value)
+}
+
+// parseIncludeArgument parses an include up to its last quoted string.
+func (p *parser) parseIncludeArgument() (*IncludeNode, error) {
 	line, col := p.current.Line, p.current.Col
 	p.advance() // consume "include"
 	p.skipNewlines()
@@ -464,10 +514,6 @@ func (p *parser) parseInclude() (*IncludeNode, error) {
 			if err != nil {
 				return nil, err
 			}
-			// Consume trailing `)` close-paren noise (one for package, one for required)
-			for p.current.Type == lexer.TokenString && !p.current.IsQuoted && onlyClosingParens(p.current.Value) {
-				p.advance()
-			}
 			return &IncludeNode{
 				pos:       pos{line, col},
 				Required:  true,
@@ -490,11 +536,6 @@ func (p *parser) parseInclude() (*IncludeNode, error) {
 		}
 		path = p.current.Value
 		p.advance()
-		// Consume only trailing `)` close-paren noise — see `onlyClosingParens`
-		// docstring for why this is narrower than a skip-until-newline loop.
-		for p.current.Type == lexer.TokenString && !p.current.IsQuoted && onlyClosingParens(p.current.Value) {
-			p.advance()
-		}
 
 	case isUnquoted && (cur.Value == "file" || strings.HasPrefix(cur.Value, "file(")):
 		// include file(...)
@@ -515,9 +556,6 @@ func (p *parser) parseInclude() (*IncludeNode, error) {
 		}
 		path = p.current.Value
 		p.advance()
-		for p.current.Type == lexer.TokenString && !p.current.IsQuoted && onlyClosingParens(p.current.Value) {
-			p.advance()
-		}
 
 	case isUnquoted && (cur.Value == "package" || strings.HasPrefix(cur.Value, "package(")):
 		// E11: include package("identifier", "file") — two-arg form mandatory.
@@ -534,10 +572,6 @@ func (p *parser) parseInclude() (*IncludeNode, error) {
 		id, file, err := p.parsePackageArgs(line, col)
 		if err != nil {
 			return nil, err
-		}
-		// Consume trailing `)` close-paren noise (one for package).
-		for p.current.Type == lexer.TokenString && !p.current.IsQuoted && onlyClosingParens(p.current.Value) {
-			p.advance()
 		}
 		return &IncludeNode{
 			pos:       pos{line, col},
@@ -570,9 +604,7 @@ func (p *parser) parseInclude() (*IncludeNode, error) {
 // parsePackageArgs parses the ("identifier", "file") portion of a package(...)
 // qualifier. On entry the `package(` (or bare `package` + `(`-prefixed token)
 // prefix has already been consumed. On exit the cursor is positioned at the
-// first token after the closing `)` of the package qualifier — callers are
-// responsible for consuming additional trailing `)` (e.g. the outer `required(`
-// close-paren) via the onlyClosingParens loop.
+// first token after the file argument; parseInclude checks the closing `)`.
 //
 // Returns the identifier and file (both already HOCON-unescaped by the lexer),
 // or a *parserError positioned at `directiveLine`/`directiveCol`.
