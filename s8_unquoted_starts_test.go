@@ -29,7 +29,6 @@
 package hocon_test
 
 import (
-	"strings"
 	"testing"
 
 	hocon "github.com/o3co/go.hocon"
@@ -213,37 +212,14 @@ func TestE8_PlusReservation_ConcatContinuation(t *testing.T) {
 	}
 }
 
-// ── Out-of-E8-scope strict checks (unchanged) ────────────────────────────────
+// ── Path elements ────────────────────────────────────────────────────────────
 //
-// The following rules apply to path-element composition (substitution body
-// paths and dotted key segments), not to value-position unquoted strings.
-// E8 amendment did not touch these — the strict rule is preserved.
-
-func TestS8_6_SubstPathHyphenNoDigitRejected(t *testing.T) {
-	// Tightened to assert a *lex-time* rejection specifically: a generic
-	// err-not-nil could pass via an unresolved-substitution error, which
-	// would mask removal of the parseSubstBody S8.6 check. Use a setup
-	// where a matching key DOES exist — if parseSubstBody didn't reject,
-	// resolution would succeed and the test would fail loudly.
-	input := "\"-foo\" = 1\nx = ${-foo}"
-	_, err := hocon.ParseString(input)
-	if err == nil {
-		t.Fatalf("expected lex/parse-time error for ${-foo}, parse+resolve succeeded; this means parseSubstBody S8.6 check is missing")
-	}
-	// Error class check: must contain "L270" (the spec citation in the
-	// parseSubstBody error message) to confirm it's the lex-time rejection,
-	// not a downstream resolve error.
-	if !strings.Contains(err.Error(), "L270") {
-		t.Errorf("expected lex-time S8.6 error (containing 'L270'), got: %v", err)
-	}
-}
+// S8.6 is a rule for values. A path element may start with `-`, in a key (E13)
+// and inside ${...} (xx.hocon#204; substitution_path_strings_test.go).
 
 func TestS8_6_SubstMidSegmentHyphenAfterQuotedAllowed(t *testing.T) {
-	// Regression: the parseSubstBody S8.6 check must fire only at segment start.
-	// ${"a"-foo} (quoted+unquoted concat → key "a-foo") must remain accepted.
-	// Mirrors the existing ${"a"x} → "ax" concat flow. Cross-impl convergence
-	// caught this in ts.hocon PR #97 / rs.hocon PR #86 — implement the same
-	// gating from the start in go.hocon.
+	// A `-` after a quoted string belongs to the same element: ${"a"-foo} is the
+	// key "a-foo", as ${"a"x} is "ax".
 	input := "\"a-foo\" = 1\nx = ${\"a\"-foo}"
 	_, err := hocon.ParseString(input)
 	if err != nil {

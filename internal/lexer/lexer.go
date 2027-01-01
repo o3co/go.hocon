@@ -396,22 +396,26 @@ func (l *Lexer) readHex4(startLine, startCol int) (rune, *Token) {
 }
 
 func (l *Lexer) readString(line, col int) Token {
-	l.advance() // consume first "
-	// check for triple-quote
-	if l.pos+1 < len(l.src) && l.src[l.pos] == '"' && l.src[l.pos+1] == '"' {
-		l.advance() // second "
-		l.advance() // third "
-		return l.readTripleQuoted(line, col)
-	}
-	// regular quoted string — use shared body reader
-	body, errTok := l.readQuotedStringBody(line, col)
+	body, errTok := l.readQuoted(line, col)
 	if errTok != nil {
 		return *errTok
 	}
 	return Token{Type: TokenString, Value: body, Line: line, Col: col, IsQuoted: true}
 }
 
-func (l *Lexer) readTripleQuoted(line, col int) Token {
+// readQuoted reads the quoted or triple-quoted string that starts here, at
+// line and col.
+func (l *Lexer) readQuoted(line, col int) (string, *Token) {
+	l.advance() // consume first "
+	if l.pos+1 < len(l.src) && l.src[l.pos] == '"' && l.src[l.pos+1] == '"' {
+		l.advance() // second "
+		l.advance() // third "
+		return l.readTripleQuotedBody(line, col)
+	}
+	return l.readQuotedStringBody(line, col)
+}
+
+func (l *Lexer) readTripleQuotedBody(line, col int) (string, *Token) {
 	var sb strings.Builder
 	closed := false
 	for {
@@ -462,9 +466,9 @@ func (l *Lexer) readTripleQuoted(line, col int) Token {
 		sb.WriteRune(ch)
 	}
 	if !closed {
-		return Token{Type: TokenError, Value: "unterminated triple-quoted string", Line: line, Col: col}
+		return "", &Token{Type: TokenError, Value: "unterminated triple-quoted string", Line: line, Col: col}
 	}
-	return Token{Type: TokenString, Value: sb.String(), Line: line, Col: col, IsQuoted: true}
+	return sb.String(), nil
 }
 
 // isUnquotedSubstChar returns true if ch is allowed inside a ${...} body
@@ -560,7 +564,7 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 				// Empty segment before '[]' — either no segments at all (`${[]}`,
 				// `${ []}`) or a trailing dot just consumed (`${X.[]}`, `${X . []}`).
 				// Both are syntax errors: the suffix must follow a complete path.
-				return Token{Type: TokenError, Value: "empty segment before '[]' suffix", Line: startLine, Col: l.col}
+				return Token{Type: TokenError, Value: "empty segment before '[]' suffix", Line: l.line, Col: l.col}
 			}
 			// E7: only ASCII SPACE (0x20) or TAB (0x09) are allowed between the
 			// path expression and '['. Wider whitespace (NBSP, CR, Zs, BOM, etc.)
@@ -570,7 +574,7 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			// still broader (S6 set); this constraint only fires at the '[' arm.
 			for _, w := range pendingWs {
 				if w != ' ' && w != '\t' {
-					return Token{Type: TokenError, Value: fmt.Sprintf("only ASCII space or tab allowed between substitution path and '[]' suffix (got %q, HOCON extra-spec E7)", w), Line: startLine, Col: l.col}
+					return Token{Type: TokenError, Value: fmt.Sprintf("only ASCII space or tab allowed between substitution path and '[]' suffix (got %q, HOCON extra-spec E7)", w), Line: l.line, Col: l.col}
 				}
 			}
 			segments = append(segments, Segment{Text: curText.String(), Line: curLine, Col: curCol})
@@ -578,7 +582,7 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			curStarted = false
 			// E7-conformant pendingWs is intentionally discarded — we go straight
 			// to parseLiteralBrackets without prepending it to any segment.
-			if errTok := l.parseLiteralBrackets(startLine); errTok != nil {
+			if errTok := l.parseLiteralBrackets(l.line); errTok != nil {
 				return *errTok
 			}
 			listSuffix = true
@@ -589,20 +593,18 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 				return Token{Type: TokenError, Value: "unterminated substitution after '[]' suffix", Line: startLine, Col: startCol}
 			}
 			if ch2 != '}' {
-				return Token{Type: TokenError, Value: fmt.Sprintf("unexpected character after '[]' suffix in substitution: %c", ch2), Line: startLine, Col: l.col}
+				return Token{Type: TokenError, Value: fmt.Sprintf("unexpected character after '[]' suffix in substitution: %c", ch2), Line: l.line, Col: l.col}
 			}
 			l.advance() // consume '}'
 			goto done
 
 		case ch == '"':
-			qLine := startLine // substitutions cannot span newlines
-			qCol := l.col
+			qLine, qCol := l.line, l.col
 			if curStarted || hasLastDot {
 				curText.WriteString(pendingWs)
 			}
 			pendingWs = ""
-			l.advance() // consume opening '"'
-			body, errTok := l.readQuotedStringBody(qLine, qCol)
+			body, errTok := l.readQuoted(qLine, qCol)
 			if errTok != nil {
 				return *errTok
 			}
@@ -615,35 +617,6 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			}
 
 		case isUnquotedSubstChar(ch):
-			// S8.6 (HOCON.md L270–276) also applies to unquoted path segments
-			// inside ${...}: a segment beginning with '-' must be followed by a
-			// digit. Gate on `!curStarted` so the check fires only at segment
-			// start — a `-` that follows a quoted fragment in the same segment
-			// (e.g. ${"a"-foo} resolving the key "a-foo" via quoted/unquoted
-			// concat) is not policed, mirroring how the existing ${"a"x} flow
-			// builds "ax". Mirrors ts.hocon PR #97 and rs.hocon PR #86.
-			// Whitespace after a dot starts the segment, so a `-` behind it
-			// does not.
-			if ch == '-' && !curStarted && (!hasLastDot || pendingWs == "") {
-				next, _ := func() (rune, bool) {
-					if l.pos+1 >= len(l.src) {
-						return 0, false
-					}
-					return l.src[l.pos+1], true
-				}()
-				if next < '0' || next > '9' {
-					after := "EOF"
-					if next != 0 {
-						after = fmt.Sprintf("%q", next)
-					}
-					return Token{
-						Type:  TokenError,
-						Value: fmt.Sprintf("unquoted path segment cannot begin with '-' unless followed by a digit (got '-' then %s, HOCON.md L270-276)", after),
-						Line:  startLine,
-						Col:   l.col,
-					}
-				}
-			}
 			uCol := l.col
 			if curStarted || hasLastDot {
 				curText.WriteString(pendingWs)
@@ -651,7 +624,7 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			pendingWs = ""
 			if !curStarted {
 				if !hasLastDot {
-					curLine, curCol = startLine, uCol // always the line of ${ (no newlines inside subst)
+					curLine, curCol = l.line, uCol
 				}
 				curStarted = true
 			}
@@ -664,7 +637,7 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 				if c == '/' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '/' {
 					// A comment starts here (S2.1), so nothing closes the
 					// substitution (xx.hocon#200).
-					return Token{Type: TokenError, Value: "'//' starts a comment, which is not allowed inside ${...} (quote the path element to use '//' as text)", Line: startLine, Col: l.col}
+					return Token{Type: TokenError, Value: "'//' starts a comment, which is not allowed inside ${...} (quote the path element to use '//' as text)", Line: l.line, Col: l.col}
 				}
 				curText.WriteRune(l.advance())
 			}
@@ -673,7 +646,7 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			dotCol := l.col
 			if !curStarted {
 				if !hasLastDot || pendingWs == "" {
-					return Token{Type: TokenError, Value: "empty segment in path", Line: startLine, Col: dotCol}
+					return Token{Type: TokenError, Value: "empty segment in path", Line: l.line, Col: dotCol}
 				}
 				// Only whitespace between two dots: an element of its own.
 			}
@@ -683,8 +656,8 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			curText.Reset()
 			curStarted = false
 			// The next element starts right after the dot, whitespace included.
-			curLine, curCol = startLine, dotCol+1
-			lastDotLine = startLine
+			curLine, curCol = l.line, dotCol+1
+			lastDotLine = l.line
 			lastDotCol = dotCol
 			hasLastDot = true
 			l.advance()
@@ -696,7 +669,8 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			l.advance()
 
 		case isHoconNewline(ch):
-			// LF terminates a substitution (unterminated).
+			// LF outside a triple-quoted string terminates a substitution
+			// (unterminated).
 			//
 			// History: before fix/s6-whitespace-expansion, the subst-body whitespace
 			// case matched only ' ' and '\t', so CR (U+000D) fell through to a dedicated
@@ -708,7 +682,7 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 			return Token{Type: TokenError, Value: "unterminated substitution", Line: startLine, Col: startCol}
 
 		default:
-			return Token{Type: TokenError, Value: fmt.Sprintf("unexpected character in substitution path: %c", ch), Line: startLine, Col: l.col}
+			return Token{Type: TokenError, Value: fmt.Sprintf("unexpected character in substitution path: %c", ch), Line: l.line, Col: l.col}
 		}
 	}
 
