@@ -57,6 +57,7 @@ import (
 	"github.com/goccy/go-yaml/token"
 	"github.com/o3co/go.hocon"
 	"github.com/o3co/go.hocon/adapters/internal/bom"
+	"github.com/o3co/go.hocon/adapters/internal/depth"
 	"github.com/o3co/go.hocon/adapters/internal/keypath"
 	"github.com/o3co/go.hocon/adapters/internal/tree"
 )
@@ -102,6 +103,11 @@ func FromValue(doc any, originDescription string) (*hocon.Config, error) {
 	// (S3.1), rather than a root-type failure (spec F5.9).
 	if doc == nil {
 		return hocon.FromMap(map[string]any{}, originDescription)
+	}
+	// Before the walk, which copies every level: a caller's tree may contain
+	// itself.
+	if err := depth.CheckTree(doc); err != nil {
+		return nil, fmt.Errorf("yaml: %s: %w", describe(originDescription), err)
 	}
 	var n normalizer
 	normalized := n.walk(doc, nil)

@@ -459,25 +459,33 @@ func corpusValue(v resolver.Val) any {
 // corpusKeptForm is go.hocon's kept form of v in the corpora's encoding
 // (README "keptForm"): a substitution kept unresolved is {"$subst":
 // "${a.b}"} ("${?a.b}" when optional), a kept concatenation {"$concat":
-// [pieces]}, and a key that starts with "$" gets one more. go.hocon keeps one
-// entry per key, so it never writes "$stack" or "$merge". Anything else is
-// {"$other": its type}.
+// [pieces]}, a merge stack kept as a value of its own {"$merge": [entries,
+// top first]}, a field that keeps several entries {"$stack": [entries, top
+// first]}, and a key that starts with "$" gets one more.
 func corpusKeptForm(v resolver.Val) any {
-	if path, optional, ok := resolver.KeptSubst(v); ok {
-		opt := ""
-		if optional {
-			opt = "?"
-		}
-		return jsonObject{{Key: "$subst", Value: "${" + opt + strings.Join(path, ".") + "}"}}
-	}
-	if pieces, ok := resolver.KeptConcat(v); ok {
-		out := make([]any, len(pieces))
-		for i, p := range pieces {
-			out[i] = corpusKeptForm(p)
-		}
-		return jsonObject{{Key: "$concat", Value: out}}
-	}
 	switch t := v.(type) {
+	case *resolver.Kept:
+		parts := func() []any {
+			out := make([]any, len(t.Parts))
+			for i, p := range t.Parts {
+				out[i] = corpusKeptForm(p)
+			}
+			return out
+		}
+		switch t.Kind {
+		case resolver.KeptSubstitution:
+			opt := ""
+			if t.Optional {
+				opt = "?"
+			}
+			return jsonObject{{Key: "$subst", Value: "${" + opt + strings.Join(t.Path, ".") + "}"}}
+		case resolver.KeptConcatenation:
+			return jsonObject{{Key: "$concat", Value: parts()}}
+		case resolver.KeptMerge:
+			return jsonObject{{Key: "$merge", Value: parts()}}
+		case resolver.KeptStack:
+			return jsonObject{{Key: "$stack", Value: parts()}}
+		}
 	case *resolver.ObjectVal:
 		out := jsonObject{}
 		for _, k := range t.Keys() {
@@ -501,44 +509,11 @@ func corpusKeptForm(v resolver.Val) any {
 	return jsonObject{{Key: "$other", Value: fmt.Sprintf("%T", v)}}
 }
 
-// corpusKeptWeight is the written-out weight of go.hocon's kept form by the
-// corpora's rule (README "keptWeight", resolution-model §10.3): a scalar 1 +
-// ⌊UTF-8 bytes of its text / 16⌋, a list 1 + its items, an object 1 + its
-// fields, a kept concatenation 1 + its pieces, a kept substitution 1.
-// go.hocon has no §10.3 weigher of its own. The model also weighs an object
-// a substitution returned (§5.5) as the object it wraps, where its kept form
-// shows the substitution; go.hocon keeps no such wrapper, so there the
-// weight differs and the record fails on it.
-func corpusKeptWeight(v resolver.Val) int {
-	if _, _, ok := resolver.KeptSubst(v); ok {
-		return 1
-	}
-	if pieces, ok := resolver.KeptConcat(v); ok {
-		n := 1
-		for _, p := range pieces {
-			n += corpusKeptWeight(p)
-		}
-		return n
-	}
-	switch t := v.(type) {
-	case *resolver.ObjectVal:
-		n := 1
-		for _, k := range t.Keys() {
-			e, _ := t.Get(k)
-			n += corpusKeptWeight(e)
-		}
-		return n
-	case *resolver.ArrayVal:
-		n := 1
-		for _, e := range t.Elements {
-			n += corpusKeptWeight(e)
-		}
-		return n
-	case *resolver.ScalarVal:
-		return 1 + len(t.Raw)/16
-	}
-	return 1
-}
+// corpusKeptWeight is the written-out weight of the kept form by the
+// corpora's rule (README "keptWeight", resolution-model §10.3), as the
+// resolver boundary computes it on the resolver's own values (a §5.5 result
+// weighed as its base).
+func corpusKeptWeight(v resolver.Val) int64 { return resolver.KeptWeight(v) }
 
 // corpusGetter is the getter probe (docs/fixture-conventions.md "Getter
 // assertions"), the string getter first.
@@ -551,7 +526,7 @@ func corpusGetter(cfg *hocon.Config, path string) (any, error) {
 			return jsonObject{{Key: "error", Value: "NotResolved"}}, nil
 		case errors.As(err, &ce) && ce.Message == "key not found":
 			return jsonObject{{Key: "missing", Value: true}}, nil
-		case errors.As(err, &ce) && strings.HasPrefix(ce.Message, "expected scalar, got "):
+		case categoryOf(err) == catType:
 			return jsonObject{{Key: "error", Value: "TypeError"}}, nil
 		}
 		return nil, err
@@ -623,7 +598,7 @@ func corpusModeFailures(mode string, want jsonObject, document string) []corpusF
 	kf, _ := objGet(want, "keptForm")
 	compare(failKeptForm, "keptForm", kf, corpusKeptForm(root))
 	kw, _ := objGet(want, "keptWeight")
-	compare(failKeptWeight, "keptWeight", kw, int64(corpusKeptWeight(root)))
+	compare(failKeptWeight, "keptWeight", kw, corpusKeptWeight(root))
 	return out
 }
 
@@ -696,45 +671,12 @@ func corpusFailingDigest(recs []corpusRecord, results [][]corpusFailure) string 
 // mixed), each with exactly its kinds (record gaps win over a family gap).
 var corpusRecordGaps = map[string]knownGap{}
 
-// corpusFamilyGaps, by set and family.
-//
-// The table is the port checklist of o3co/xx.hocon#67 for go.hocon: every
-// family but dup-per-level has records go.hocon does not resolve as the
-// reference model does, and every failure is of the window go.hocon has not
-// ported yet (the stacks it keeps, its getters on a kept result, its cycle
-// and undefined-substitution outcomes, its concatenation joins). Each entry:
-// every kind the family's failing records fail with, how many fail, and the
-// digest of which fail with which kinds (corpusFailingDigest).
-var corpusFamilyGaps = map[string]corpusFamilyGap{
-	"concat-join-set/armed":             {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, "", true},
-	"concat-join-set/duplicate":         {knownGap{corpusSlowGap, []failureKind{failTimeout}}, 0, "", true},
-	"concat-join-set/flagged":           {knownGap{corpusPortGap, []failureKind{failErrorExpected, failJSON, failGetter, failKeptForm, failKeptWeight}}, 991, "daece53307341621", false},
-	"concat-join-set/kept":              {knownGap{corpusPortGap, []failureKind{failErrorExpected, failErrorCategory, failGetter, failKeptForm, failKeptWeight}}, 991, "33809206d87dd4fa", false},
-	"concat-join-set/lookback":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 859, "9540752955b70a4e", false},
-	"concat-join-set/precedence":        {knownGap{corpusPortGap, []failureKind{failErrorExpected, failGetter, failKeptForm, failKeptWeight}}, 519, "aa900f3e0350d7fd", false},
-	"concat-join-set/restriction":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 888, "b39614852bcc88a7", false},
-	"concat-join-set/rule0":             {knownGap{corpusPortGap, []failureKind{failErrorExpected, failJSON, failGetter, failKeptForm, failKeptWeight}}, 546, "c3485c0e1ad06d9b", false},
-	"sibling-set/i1-lazy-merge":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 319, "316b96e7b079256d", false},
-	"sibling-set/i10-deep-path":         {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 373, "891023ab9af1b4c1", false},
-	"sibling-set/i2-restricted-overlay": {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 432, "f56001053c00072c", false},
-	"sibling-set/i3-look-back":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 373, "26b958f3a422f7d9", false},
-	"sibling-set/i4-memo-journal":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 375, "282a20c4bd1cc911", false},
-	"sibling-set/i5-patch":              {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 408, "2e69690efd82f08b", false},
-	"sibling-set/i6-overlay-keys":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 355, "fcbbaa4be6a2226b", false},
-	"sibling-set/i7-carries":            {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 424, "d48dbbd11d2f63ca", false},
-	"sibling-set/i8-parse-writes":       {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 217, "8536ea480838b252", false},
-	"sibling-set/i9-self-fold":          {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 343, "64f0f54d2f2f551e", false},
-	"sibling-set/j10-document-list":     {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 765, "4eafc3112871c458", false},
-	"sibling-set/ts249":                 {knownGap{corpusPortGap, []failureKind{failStepError, failErrorExpected, failErrorCategory, failJSON, failIsResolved, failGetter, failKeptForm, failKeptWeight}}, 3971, "5d2449731491aa2e", false},
-}
-
-// corpusPortGap: the failures of a family go.hocon runs.
-const corpusPortGap = "pending the o3co/xx.hocon#67 window port (docs/resolution-model.md): go.hocon resolves these " +
-	"documents with its own resolver, not the reference model's"
-
-// corpusSlowGap: families go.hocon resolves too slowly to run in CI.
-const corpusSlowGap = "pending the o3co/xx.hocon#67 window port: without its §10.2 cost bounds and §10.3 limits, " +
-	"go.hocon spends minutes on these families (duplicate-join rings, armed joins), too long for CI, so they are not run"
+// corpusFamilyGaps, by set and family. None: since the resolver window
+// (o3co/xx.hocon#67) go.hocon gives every record's outcome, kept form, weight
+// and getters. An entry pins every kind the family's failing records
+// fail with, how many fail, and the digest of which fail with which kinds
+// (corpusFailingDigest).
+var corpusFamilyGaps = map[string]corpusFamilyGap{}
 
 func kindSet(fs []corpusFailure) map[failureKind]bool {
 	s := map[failureKind]bool{}

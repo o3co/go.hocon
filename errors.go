@@ -27,6 +27,9 @@ func (e *ParseError) Error() string {
 	if src == "" {
 		src = e.OriginDescription
 	}
+	if src != "" && e.Line == 0 {
+		return fmt.Sprintf("parse error in %s: %s", src, e.Message)
+	}
 	if src != "" {
 		return fmt.Sprintf("parse error in %s at line %d, col %d: %s", src, e.Line, e.Col, e.Message)
 	}
@@ -101,8 +104,17 @@ func panicConfig(path, msg string) {
 }
 
 // ErrNotResolved is the sentinel returned (wrapped) when a getter is called on
-// a Config path whose value (or any transitive parent) contains an unresolved
-// substitution placeholder.  E12 § "Getters on unresolved Config" pins this
-// as a MUST.  Wrap via fmt.Errorf("...: %w", ErrNotResolved, ...) so callers
+// a Config path whose value holds an unresolved substitution, or where one may
+// still decide what is there. An unresolved sibling does not matter, and a
+// value of the wrong type is a type error first. E12
+// § "Getters on unresolved Config" pins this as a MUST.  Wrap via fmt.Errorf("...: %w", ErrNotResolved, ...) so callers
 // can use errors.Is(err, hocon.ErrNotResolved).
 var ErrNotResolved = errors.New("config: value is not resolved (call Resolve() first)")
+
+// ErrResolutionLimit is the Cause of the *ResolveError a resolve fails with
+// when the work after a cycle break passes a limit (xx.hocon
+// docs/resolution-model.md §10.3): a dense web of optional cycles, or a ring
+// of references that doubles its value on each lap. Detect it with
+// errors.Is(err, hocon.ErrResolutionLimit). A config without a cycle of
+// optional substitutions never meets it.
+var ErrResolutionLimit = errors.New("config: resolution limit exceeded")

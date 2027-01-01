@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/o3co/go.hocon/adapters/internal/depth"
 )
 
 // ScalarFunc converts one decoded leaf into a value hocon.FromMap accepts:
@@ -33,6 +35,10 @@ func Object(doc any, scalar ScalarFunc) (map[string]any, error) {
 	m, ok := doc.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("document root is %s, but a config root must be an object (spec F0.3)", describe(doc))
+	}
+	// Before convert, which copies the path at every level.
+	if err := depth.CheckTree(m); err != nil {
+		return nil, err
 	}
 	out, err := convert(m, scalar, nil)
 	if err != nil {

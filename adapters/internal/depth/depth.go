@@ -6,7 +6,8 @@
 //
 //     http://www.apache.org/licenses/LICENSE-2.0
 
-// Package depth holds the ceiling on how deep a *name* may map.
+// Package depth holds the ceilings on how deep an adapter's input may nest:
+// MaxPathSegments for one *name*, MaxNesting for a document.
 //
 // One environment variable name, or one dotted Properties key, produces one
 // arbitrarily deep chain of objects. So unlike a nested document — which needs
@@ -22,11 +23,12 @@
 // implementation and errors in another — which is the divergence this project
 // exists to keep out, whether or not it also crashes.
 //
-// Document nesting is deliberately *not* capped here. See the sibling
-// implementations' notes: ts.hocon and py.hocon catch their runtime's own
-// recursion error, rs.hocon has to cap because a Rust stack overflow aborts,
-// and Go needs neither — 50 000 levels parse without incident.
+// A document has to be deep to nest deep, so its ceiling is much higher. It is
+// needed all the same: enough nesting exhausts Go's 1 GB goroutine stack, which
+// ends the process and which no recover can catch (go.hocon#233, #234).
 package depth
+
+import "fmt"
 
 // MaxPathSegments is the most segments one name may map to (spec F1.2 for env,
 // S23.x for Properties). Shared with ts.hocon, py.hocon and rs.hocon.
@@ -34,3 +36,56 @@ const MaxPathSegments = 64
 
 // TooDeep reports whether a mapped path is over MaxPathSegments.
 func TooDeep(segments int) bool { return segments > MaxPathSegments }
+
+// MaxNesting is the deepest an object or array may sit in a document, counted
+// from the root object (depth 0). It is the core's own limit, which FromMap
+// applies too: a decoder that stops here refuses nothing FromMap would take.
+// It is written out because the core keeps its constant internal.
+const MaxNesting = 5000
+
+// CheckNesting returns an error when an object or array at the given depth is
+// over MaxNesting.
+func CheckNesting(depth int) error {
+	if depth > MaxNesting {
+		return fmt.Errorf("nesting too deep: more than %d levels of objects and arrays (go.hocon#234)", MaxNesting)
+	}
+	return nil
+}
+
+// CheckTree returns an error when an object or array in v, a decoded document,
+// is over MaxNesting. It copies nothing, so it is safe to run first on a tree
+// that contains itself.
+func CheckTree(v any) error { return checkTree(v, 0) }
+
+func checkTree(v any, depth int) error {
+	switch x := v.(type) {
+	case map[string]any:
+		if err := CheckNesting(depth); err != nil {
+			return err
+		}
+		for _, e := range x {
+			if err := checkTree(e, depth+1); err != nil {
+				return err
+			}
+		}
+	case map[any]any:
+		if err := CheckNesting(depth); err != nil {
+			return err
+		}
+		for _, e := range x {
+			if err := checkTree(e, depth+1); err != nil {
+				return err
+			}
+		}
+	case []any:
+		if err := CheckNesting(depth); err != nil {
+			return err
+		}
+		for _, e := range x {
+			if err := checkTree(e, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

@@ -349,7 +349,7 @@ func TestFixtureGroupExpectation(t *testing.T) {
 		// A resolution-limit error passes an o3co-limit case.
 		lg := g
 		lg.load = func(fixtureCase) (*hocon.Config, error) {
-			return nil, &hocon.ResolveError{Message: "substitution cycle too complex to resolve"}
+			return nil, &hocon.ResolveError{Message: "x", Cause: hocon.ErrResolutionLimit}
 		}
 		if rec := recordRun(t, nil, func(st scenarioT) { checkSidecar(st, lg, c, errorSidecar, c.sidecar(".error"), "o3co-limit") }); len(rec.failures) != 0 {
 			t.Errorf("%s with a limit error: failures = %v", c.id, rec.failures)

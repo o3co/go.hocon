@@ -18,6 +18,173 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A newline, a `,`, a `}` or the end of the document must follow:
     `include "x.conf" b = 2` is an error. **Workaround**: a comma or a newline
     before `b`.
+### Fixed — `adapters`: a deeply nested document ended the process ([#234](https://github.com/o3co/go.hocon/issues/234))
+
+- **`adapters/json5` had no nesting limit of its own.** Its decoder recursed
+  once per level, so enough nesting exhausted Go's 1 GB goroutine stack before
+  `FromMap` saw the tree, and no `recover` catches that. A document nested more
+  than 5,000 levels deep, the limit the parser and `FromMap` already have, is
+  now an error with the line and column.
+- `adapters/toml`: one dotted key or table header of 200,000 segments took
+  more than 4 GB while the decoded document was being converted. The
+  conversion now stops at the same limit.
+- `adapters/yaml`: `FromValue` returns the same error for a tree nested deeper,
+  including a map that contains itself, which used to recurse until the process
+  died.
+- `FromMap` already refused such documents when the decoder got that far. The
+  one that used to load is a JSON5 document whose too deep value is replaced by
+  a later duplicate key.
+- `adapters/yaml`'s `Parse` still leaves the limit on YAML text to
+  goccy/go-yaml, which refuses nesting past 10,000 levels, but only after it has
+  parsed the text; that takes memory quadratic in the depth (2.6 GB for 40,000
+  nested arrays). Check the size of YAML you do not trust before parsing it.
+### Changed — **BREAKING**: a new resolution layer
+
+go.hocon now resolves by the model that py, rs and ts.hocon share
+(xx.hocon `docs/resolution-model.md`; the window of
+[xx.hocon#67](https://github.com/o3co/xx.hocon/issues/67) /
+[#115](https://github.com/o3co/xx.hocon/issues/115) /
+[#123](https://github.com/o3co/xx.hocon/issues/123) /
+[#125](https://github.com/o3co/xx.hocon/issues/125)–[#128](https://github.com/o3co/xx.hocon/issues/128)).
+Each key keeps the assignments that a later one does not hide, and a
+self-reference looks back at the ones below it, where the old resolver kept
+one saved value per key. Values are those of Lightbend 1.4.10, except where
+xx.hocon's conventions depart from it, above all E23 (cycles, below). The
+functions and types of the API are the same.
+
+**Inputs that are now an error**, as in Lightbend, with what to write instead:
+
+- A required reference to a key inside the list or the object that is that
+  key's whole value: it reads the key's final value, which is a cycle. `a = [init]`,
+  `a = [${a}, x]` was `[[init], x]`; `o = { v = 1 }`,
+  `o = { history = ${o}, v = 2 }` kept the old `o` in `history`. With
+  `${?a}` the element is left out: `a = [init]`, `a = [${?a}, x]` is now
+  `[x]`. To extend a list, concatenate: `a = ${a} [x]`; to nest the earlier
+  value, give it its own key: `a0 = [init]`, `a = [${a0}, x]`.
+- A path into a value that a list replaces: `a = { x = 1 }`, `a = [${a.x}]`
+  was `[1]`. Give the earlier value its own key.
+- `+=` inside a list value: `x = [{ k += 1 }]` was `[{ k = [1] }]` and is a
+  `*ParseError`. Write `k = [1]`. An `include` inside a list, of a file that
+  leaves substitutions, is a `*ParseError` too: move the include out of the
+  list.
+- A required substitution with no value below keys that a later line adds:
+  `b = ${u}`, `b.c = 1` was `{ c = 1 }`. Write `${?u}`.
+- A required self-reference in a concatenation with nothing below it, though
+  a later line replaces the value: `foo = "x "${foo.a}`, `foo = { a = 1 }`
+  was `{ a = 1 }`. Write `${?foo.a}`.
+- A required self-reference over a value that turns out to be missing: in
+  `o = ${?k}z`, `o.y = ${?o.y}`, `k = ${?o.x}`, `k = ${k}z`, `k` was `z`.
+  Write `${?k}z`.
+- Under `WithAllowUnresolved(true)`, a required self-reference with nothing
+  below it (`a = ${a} x`): it stayed unresolved. Merge the fallback that
+  gives it a value before calling `Resolve`.
+
+**Values that change:**
+
+- A stack of three or more assignments no longer loses its lower ones:
+  `a = { x = 1 }`, `a = ${?u}`, `a = { y = 2 }` was `{ y = 2 }` and is
+  `{ x = 1, y = 2 }`. The same for a substitution below dotted keys: with
+  `x = { k = 1 }`, the lines `b = ${x}`, `b.c = 1`, `b.d = 2` keep `k`.
+- A path into a concatenation of objects is found: `x = { u = 2 } { v = 3 }`,
+  `r = ${x.u}` was an error and gives `r = 2`
+  ([#250](https://github.com/o3co/go.hocon/issues/250)).
+- A self-reference through another key looks back: `a = 1`, `b = ${a}`,
+  `a = ${b}2` was a cycle error and gives `a = "12"`, `b = 1`.
+- Cycles of optional substitutions written twice give Lightbend's value:
+  `a = ${?b}x`, `b = ${?a}y`, twice, gives `a = yxyx`, `b = yxy` (was `xyxyx`
+  and `xyxyxy`). Longer cycles can change too: with `o = { y = ${?k} }`,
+  `k = [${?o.y}, 1]`, `k = ${?m}`, `m = ${?k}`, `o = ${?k}`, `o` was
+  `[[1], 1]` and is `[1]`.
+- A self-reference that goes through a substitution of an object and meets
+  another assignment of its key that is not resolved yet finds nothing, as in
+  Lightbend: `x = { l = [1] }`, `b = ${x}`, `b.l += 2`, `b.l += 3` was
+  `[2, 3]` and gives `b.l = [3]`. The result can depend on which key is
+  resolved first (`z = ${b.l}` on the first line gives `[1, 2, 3]`). Write the
+  appends in one object, `b { l += 2, l += 3 }`, which gives `[1, 2, 3]`.
+- An object with index keys next to a list is converted on its own, while
+  parsing: `a = { 0 = ${?missing} } [2]` was an error and gives `[2]`, and
+  with `v = { 0 = 1 }`, `a = ${v} { 0 = 2 } [3]` was `[2, 3]` and gives
+  `[1, 2, 3]`.
+- Under `WithAllowUnresolved(true)`, a key with an undefined required
+  substitution that no later assignment hides is unresolved as a whole:
+  `foo = { a = 5 }`, `foo = ${foo.a.b}`, `foo = { c = 1 }` was `{ c = 1 }`. A
+  lookup through such a key that meets the unresolved value before it is
+  decided fails the `Resolve` with an error that wraps `ErrNotResolved`.
+
+**Where a cycle ends** follows xx.hocon E23 rule 1, not Lightbend: the
+re-entry goes out through the cycle's substitutions from the one that closed
+it, and the first optional one that is not a self-reference answered by
+look-back gives nothing. A cycle without one is an error. An optional
+substitution that meets only itself gives nothing.
+
+- An error becomes a value: `a = ${?b} { y = 1 }`, `b = ${a.y}` gives
+  `{ a = { y = 1 }, b = 1 }`.
+- A value changes: `d = yes${?c}`, `c = ${d}` gives `yes` for both (was
+  `yesyes`), and `c.y.x = [${?a.x}]`, `a = ${c.y}`, `a.x += { y = 1 }` gives
+  `c.y.x = []` (was `[[{ y = 1 }]]`).
+- A value becomes an error: `a = ${c.y}`, `m.y = []`, `c.y { x = [${m}] }`,
+  `c = ${?c}`, `c.y = ${?c}`, `c.y = ${c.y}` is a cycle. Take the
+  self-reference off the cycle.
+
+### Added — **BREAKING**: limits on the work after a cycle break (`ErrResolutionLimit`)
+
+A dense web of optional cycles, or a ring of references that doubles its value
+on each lap, can take work that theoretically has no useful bound. These
+limits are the ones xx.hocon sets for py, rs, ts and go.hocon (E24,
+resolution-model §10.3); Lightbend has none.
+
+- They count only after a cycle was broken by an optional substitution, until
+  the outermost substitution being resolved then is done: at most 100,000
+  substitutions started, and at most 10,000 units of value built for each
+  value of the document (a unit is a value, and a string adds one per 16
+  bytes). A config without such a cycle is never limited, nor is one whose
+  only cycles are substitutions that meet themselves (`x = ${?x}`).
+- Past a limit, parsing or `Resolve` fails with a `*ResolveError` that wraps
+  the new `ErrResolutionLimit`:
+  `resolution limit exceeded after a cycle break: more than 100000 lookups`.
+  No `${?…}` catches it, and there is no partial result.
+- They replace the interim guard of
+  [#218](https://github.com/o3co/go.hocon/issues/218), whose errors
+  `resolved value too large` and `substitution cycle too complex to resolve`
+  are gone with the old resolver.
+
+**Inputs that are now an error:** large rings of optional references written
+twice. `k0 = ${?k1}`, `k1 = ${?k2}`, …, `k39 = ${?k0}`, the 40 lines written
+twice, was `{}`. Written once, it still loads; or take one reference out of the
+ring, in both copies.
+
+**Inputs that load again:** rings the interim guard stopped below these
+limits, such as 16 keys `a0 = [${?a1}, ${?a1}]`, …, written twice.
+
+The weight limit grows with the document and has no cap: a ring that doubles
+a string theoretically builds up to about 160 KB per value of the document
+before it stops.
+
+### Changed — **BREAKING**: getters check the path and the type before whether a value is resolved
+
+The rules are xx.hocon E12 decision 12, on every Config, for `GetX`, `GetXE`,
+`GetXOption` and `Has`, and for `UnmarshalPath` into a scalar (where `GetXE`
+gives an error, `GetXOption` gives none and `Has` is false for a path that
+cannot be followed):
+
+- A path below a missing key or a null is missing (`key not found`); a path
+  below another scalar or a list is a type error: with `a = 1`,
+  `GetStringE("a.b")` was `key not found` and is
+  `expected object at "a", got …`.
+- A value of the wrong type is a type error even if it holds unresolved
+  parts: with `o = { x = ${m} }`, `GetStringE("o")` on an unresolved Config
+  wrapped `ErrNotResolved` and is a type error. `GetConfigE("o")` still wraps
+  `ErrNotResolved`.
+- A path is read through the top object of a key kept unresolved, where a
+  fallback cannot change it: with `k = ${m}`, `k = { x = 1 }`, `k.x` is `1`,
+  and `k.y` wraps `ErrNotResolved`.
+
+### Changed — **BREAKING**: a syntax error in an included document is a `*ParseError` ([#236](https://github.com/o3co/go.hocon/issues/236))
+
+The error names the included file in `FilePath`, with the line and column
+there (a `.properties` file: no position). For a file it was an internal type that `errors.As` could not match,
+without the file name. For a `.properties` file and for a
+`package(...)` include it was a `*ResolveError`; match `*ParseError` instead.
 
 ### Fixed — a surrogate-pair escape in a quoted string is one character ([xx.hocon#134](https://github.com/o3co/xx.hocon/issues/134))
 
@@ -44,8 +211,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key-path segment before the last counts as a level, since it implies an
   object (`a.b.c = 1` implies `a` and `b`), and `+=` counts its array.
   - A document nested deeper is a `*ParseError`.
-  - A value that includes, substitutions or repeated self-referential
-    assignments (`a = [${?a}]` written over and over) would nest deeper is a
+  - A value that includes or substitutions would nest deeper is a
     `*ResolveError`.
   - `FromMap` returns an error for maps and slices nested deeper. That
     includes a map that contains itself, which used to recurse until the
@@ -55,22 +221,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   4,200 nested arrays, so every config it loads still loads, except a key
   path of 5,002 to about 9,750 segments, which Lightbend parses but cannot
   render (its render overflows at about 4,370). Substitution chains
-  (`b = ${a}`, `c = ${b}`, …) are not nesting and are not limited. A value
+  (`b = ${a}`, `c = ${b}`, …) are not nesting. A value
   as written, in a document or an included file, is held to 5,000 levels at
-  the place it is written, even if a later assignment overrides it. Values
-  that overriding composes and the config never returns (a self-reference
-  folding a key's earlier value into a later one, which go resolves in some
-  cases and Lightbend does not, and the recursion of resolving them) are held
-  only to a bound twenty times deeper (100,000 levels), which keeps the stack
-  safe. So the one other config that now fails although its returned values
-  fit is one whose composed values, or whose resolution, nest more than
-  100,000 levels: for example `a = [[…${?a}…]]` with 4,999 arrays written 21
-  times and then `a = 1` (linear in size, quadratic to resolve). Lightbend
-  cannot load these either; it overflows its stack at a few thousand. A
-  differential
-  against 1.14.3 on 157,685 generated and corpus inputs found 6 that read
-  differently, each nested 8,000 levels or more; no other input changed
-  result.
+  the place it is written, even if a later assignment overrides it. The
+  recursion of resolving (chains, lists, objects) is held to 100,000 levels,
+  which keeps the stack safe.
 
 ### Fixed — **BREAKING (spec fix, E8)**: a value that starts with `-.` is text, not a number ([xx.hocon#140](https://github.com/o3co/xx.hocon/issues/140))
 
@@ -98,26 +253,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`a = ${?b}` / `b = ${?a}` written twice overflowed the stack** and killed
   the process (`fatal error: stack overflow`, not a returned error); so did the
   required form, longer cycles, nested paths, and a repetition that came from
-  an included file. Resolving a long ring of such optional substitutions is
-  also no longer exponential. While a key was in progress, the resolver resolved its
-  saved prior, and that prior could reach another in-progress key and resolve
-  that key's prior in turn, forever. A re-entry in an unchanged state (nothing
-  new in progress, the same prefix-prior guards, the same relevant field
-  path) is now treated as an unbreakable cycle: an optional substitution is
-  nonexistent and a required one is a `ResolveError`, as in Lightbend
-  (`{}` and `UnresolvedSubstitution` for the input above). This is an interim
-  guard; the resolver redesign in o3co/xx.hocon#67 / #125 replaces it.
-- A ring of array or string substitutions written twice doubles its value on
-  every lap; after the guard has cut a cycle, resolution now fails with
-  `resolved value too large` once the values it produces exceed 10,000 nodes
-  per node of the document, capped at 2,000,000 (string and key text count
-  too), and with `substitution cycle too complex to resolve` after 2,000,000
-  more substitution lookups, which bounds dense cycles that re-explore without
-  growing any value. Only inputs that crashed before reach either limit.
-- Every input that loaded before reads the same. Only inputs that crashed now
-  load or fail with an error. Some of those still differ from Lightbend
-  (cycles through string concatenation or nested objects); that is left to
-  the redesign.
+  an included file. The optional form is now `{}` and the required one a
+  `*ResolveError`, as in Lightbend. The new resolution layer above does this.
 
 ### Fixed — **BREAKING (spec fix, S1.2.4)**: a raw control character inside a quoted string is a parse error ([xx.hocon#130](https://github.com/o3co/xx.hocon/issues/130))
 

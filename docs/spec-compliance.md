@@ -515,20 +515,15 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
 
 - **S13a.12** Self-ref in path expression `${foo.a}` resolves to "below" — §Self-Referential (L791)
   tests: spec_phase5_test.go (TestSpec_S13a_12_SelfRefInPathResolvesBelow_Spec, TestSpec_S13a_12_PrefixSelfRefEdges)
-  status: ✅ — Fixed 2026-08-18 ([#79](https://github.com/o3co/go.hocon/issues/79)): the
-  prefix direction (`foo` ⊏ `foo.a`) was missing from self-reference detection in ALL
-  FOUR siblings (a 2026-08-18 cross-impl probe reclassified this from go-only), so the
-  substitution resolved against the final tree instead of the stack "below". Fixed in
-  the fold (prefix self-refs fold at prior-save time; standalone occurrences form a
-  merge layer keeping the below layer's other keys) and in resolveSubst (standing
-  prefix self-refs resolve via the field's prior + remainder navigation, undefined
-  classification on a miss). Landed in lockstep with ts.hocon / py.hocon / rs.hocon.
+  status: ✅ — Fixed 2026-08-18 ([#79](https://github.com/o3co/go.hocon/issues/79)), in all
+  four siblings. A path into the key's own value, as the value or in a concatenation, looks
+  back at the assignments below it (xx.hocon docs/resolution-model.md §4).
 
 - **S13a.13** `a = ${?a}foo` resolves to `"foo"` (look-back undefined) — §Self-Referential (L841)
   tests: internal/resolver/resolver_test.go (TestSpecS13a_13_OptionalSelfRefUndefinedBecomesEmpty, TestSpecS13a_13_SelfRefLookback), s13a13_self_ref_lookback_test.go (TestS13a13_SelfRefLookback_Fixtures)
   status: ✅ (cleared in Phase 6 cluster #3f, [#68](https://github.com/o3co/go.hocon/issues/68))
 
-  Chain length ≥ 3 (e.g. `a = ${a} [...]` repeated): until v1.5.0 the resolver crashed on top-level / object / include-chain forms and errored on nested-path form. Fixed in v1.5.1 by folding `${key}` references in the saved prior at assignment time so the recorded prior is always self-ref-free. ([#118](https://github.com/o3co/go.hocon/issues/118))
+  Chain length ≥ 3 (e.g. `a = ${a} [...]` repeated): until v1.5.0 the resolver crashed on top-level / object / include-chain forms and errored on nested-path form. Fixed in v1.5.1; each reference looks back at the assignments below its own. ([#118](https://github.com/o3co/go.hocon/issues/118))
   tests: internal/resolver/issue118_chained_self_ref_test.go (TestIssue118_FlatArrayChain, TestIssue118_FourStepArrayChain, TestIssue118_ChainedInclude, TestIssue118_ChainedIncludeAllChain, TestIssue118_ObjectChain, TestIssue118_MultiSegmentChain, TestIssue118_SingleSelfRefWithoutPriorErrors)
 
 - **S13a.14** Mutually-referring object fields (`bar.a = ${foo.d}; foo.c = ${bar.b}`) resolve lazily without false cycle — §Self-Referential (L825-834)
@@ -569,7 +564,7 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
 
 - **S13c.5** `[]` suffix supported only for env vars (not config / sys props) — §List values from env (L902)
   tests: internal/resolver/resolver_test.go (TestResolveEnvList_NoScalarFallback_Required, TestResolveEnvList_NoScalarFallback_Optional); s13c_env_var_list_test.go (TestS13c_Fixtures/ev05-config-defined-wins — E6 path: config lookup wins before env-list branch runs)
-  status: ✅ — listSuffix=true branch in resolveSubst runs before scalar env fallback; resolveEnvList returns ResolveError (required) or nil (optional) when no _0 element present, without consulting the bare scalar env key
+  status: ✅ — the env list is read before the scalar env fallback, which it never consults; it returns ResolveError (required) or nil (optional) when no _0 element present, without consulting the bare scalar env key
 
 - **E6** Config-defined wins over env-var list (extra-spec convention E6)
   tests: s13c_env_var_list_test.go (TestS13c_Fixtures/ev05-config-defined-wins)
@@ -746,12 +741,12 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
 - **S15.2** Conversion is lazy (only on type-required access) — §Conversion (L1204)
   tests: config_test.go (TestSpec_S15_2_ConversionIsLazy); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na02)
   status: ✅
-  note: fixed in fix/s15-numeric-obj-array (#71). Conversion fires in two places: array-typed accessors (`getArray`/`lookupArray`, used by `Get*Slice` / `Get*SliceOption`) AND resolution-time array concat (`joinPair` in `internal/resolver/resolver.go` — when an Array meets an Object). `GetConfig`/`GetConfigOption` and `Has` remain lazy and do not trigger conversion.
+  note: fixed in fix/s15-numeric-obj-array (#71). Conversion fires in two places: array-typed accessors (`getArray`/`lookupArray`, used by `Get*Slice` / `Get*SliceOption`) AND array concat, while parsing and resolving (`join` in `internal/resolver/window/merge.go` — when an Array meets an Object). `GetConfig`/`GetConfigOption` and `Has` remain lazy and do not trigger conversion.
 
 - **S15.3** Conversion in concatenation when list expected — §Conversion (L1210)
   tests: config_test.go (TestSpec_S15_3_ConversionInConcatenation); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na03a, na03b, na03c, na03d)
   status: ✅
-  note: fixed in fix/s15-numeric-obj-array (#71). `joinPair` in `internal/resolver/resolver.go` (replacing the earlier `concatArraysPermissive`) calls `numericObjectToArray` on any ObjectVal when the partner is an Array; `concatTwoArrays` then performs the array-array merge. Multi-piece concat (`na03d`) follows true left-to-right pairwise fold per Lightbend `consolidate`.
+  note: fixed in fix/s15-numeric-obj-array (#71). `join` in `internal/resolver/window/merge.go` (replacing the earlier `concatArraysPermissive`) converts an object with `numericObjToList` when the partner is a list, then joins the lists. Multi-piece concat (`na03d`) follows true left-to-right pairwise fold per Lightbend `consolidate`.
 
 - **S15.4** Empty object NOT converted — §Conversion (L1212)
   tests: config_test.go (TestSpec_S15_4_EmptyObjectNotConverted); numeric_array_test.go (TestS15_NumericObjArrayFixtures/na04)

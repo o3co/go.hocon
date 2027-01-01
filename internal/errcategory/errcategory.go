@@ -15,9 +15,9 @@
 // cmd/hocon-json use it, and compare the category exactly.
 //
 // go.hocon raises an undefined substitution, a cycle, a concatenation of
-// mismatched kinds (Lightbend's WrongType), its own resolution bounds and some
-// load-time failures all as a ResolveError, told apart by the message; an error
-// that matches none of them is None, which equals no expected category.
+// mismatched kinds (Lightbend's WrongType) and some load-time failures all as a
+// ResolveError, told apart by the message; an error that matches none of them
+// is None, which equals no expected category.
 package errcategory
 
 import (
@@ -25,7 +25,6 @@ import (
 	"strings"
 
 	hocon "github.com/o3co/go.hocon"
-	"github.com/o3co/go.hocon/internal/parser"
 )
 
 // Category is an error category of the fixtures.
@@ -75,7 +74,6 @@ var loadTime = []string{
 // scenario returns.
 func Of(err error) Category {
 	var pe *hocon.ParseError
-	var ppe *parser.Error
 	var re *hocon.ResolveError
 	var ce *hocon.ConfigError
 	switch {
@@ -83,19 +81,15 @@ func Of(err error) Category {
 		return None
 	case errors.Is(err, hocon.ErrNotResolved):
 		return NotResolved
+	case errors.Is(err, hocon.ErrResolutionLimit):
+		return ResolutionLimit
 	case errors.As(err, &pe):
 		// the top-level file that cannot be read is a ParseError too (Lightbend's IO)
-		return Parse
-	case errors.As(err, &ppe):
-		// a syntax error in an included file: the parser's own error, returned
-		// as is or as the Cause of a package include's ResolveError
 		return Parse
 	case errors.As(err, &re):
 		m := re.Message
 		switch {
-		case m == "unresolved substitution", m == "unresolved self-referential substitution",
-			strings.HasPrefix(m, "required env-var list "):
-			// a self-reference with no prior value is undefined, not a cycle;
+		case m == "unresolved substitution", strings.HasPrefix(m, "required env-var list "):
 			// a required ${X[]} with no X_0 element is undefined (S13c.3)
 			return Resolve
 		case m == "circular reference detected":
@@ -103,10 +97,6 @@ func Of(err error) Category {
 		case strings.HasPrefix(m, "cannot concatenate "),
 			strings.HasPrefix(m, "included file has array at file root"):
 			return Type
-		case m == "substitution cycle too complex to resolve", strings.HasPrefix(m, "resolved value too large: "):
-			// go.hocon's own bounds on a resolve: its resolution-limit class,
-			// though they do not fire where the model's §10.3 limits do.
-			return ResolutionLimit
 		}
 		for _, p := range loadTime {
 			if strings.HasPrefix(m, p) {

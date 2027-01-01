@@ -24,12 +24,12 @@ func TestBuildTree_LeavesSubstitutionPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildTree: %v", err)
 	}
-	v, ok := tree.Get("a")
+	v, ok := tree.PendingView().Get("a")
 	if !ok {
 		t.Fatalf("expected key a, got none")
 	}
-	if _, isSubst := v.(*substPlaceholder); !isSubst {
-		t.Fatalf("expected substPlaceholder for a, got %T", v)
+	if k, isKept := v.(*Kept); !isKept || k.Kind != KeptSubstitution {
+		t.Fatalf("expected a kept substitution for a, got %#v", v)
 	}
 }
 
@@ -70,7 +70,7 @@ func TestResolveTree_AllowUnresolvedKeepsPlaceholder(t *testing.T) {
 		t.Fatalf("ResolveTree(allowUnresolved): %v", err)
 	}
 	v, _ := res.Root.Get("a")
-	if _, ok := v.(*substPlaceholder); !ok {
+	if k, ok := v.(*Kept); !ok || k.Kind != KeptSubstitution {
 		t.Fatalf("expected placeholder under allowUnresolved, got %T", v)
 	}
 }
@@ -110,7 +110,7 @@ func TestResolveTree_UseSystemEnvironmentFalse_LenientKeepsEnvListPlaceholder(t 
 		t.Fatalf("ResolveTree: %v", err)
 	}
 	v, _ := res.Root.Get("a")
-	if _, ok := v.(*substPlaceholder); !ok {
+	if k, ok := v.(*Kept); !ok || k.Kind != KeptSubstitution {
 		t.Fatalf("expected placeholder under UseSystemEnvironment=false+AllowUnresolved, got %T", v)
 	}
 }
@@ -143,7 +143,7 @@ func TestContainsPlaceholders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildTree: %v", err)
 	}
-	if !ContainsPlaceholders(tree) {
+	if tree.IsResolved() || !ContainsPlaceholders(tree.PendingView()) {
 		t.Fatal("expected ContainsPlaceholders to return true for unresolved tree")
 	}
 	res, err := ResolveTree(tree, Options{})

@@ -70,3 +70,11 @@ func TestReadDuration_OverflowChain(t *testing.T) {
 		}
 	}
 }
+
+// An error that is not the resolver's own is passed on as it is.
+func TestWrapResolveErrorKeepsOtherErrors(t *testing.T) {
+	want := errors.New("other")
+	if got := wrapResolveError(want, "a.conf", ""); got != want {
+		t.Errorf("wrapResolveError = %v, want the same error", got)
+	}
+}

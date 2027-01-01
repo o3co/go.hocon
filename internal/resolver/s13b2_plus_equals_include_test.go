@@ -101,10 +101,7 @@ func TestS13b2_PlusEqualsWithPriorArraySeed(t *testing.T) {
 }
 
 // Separate object blocks each contributing a `+=` to a nested key (no includes)
-// must accumulate in document order. This routes through deepMerge's object
-// collision + the setPath prior fold; the #135 self-ref-prior stitch
-// (selfRefFullKey + setPath object-scoped prior fallback) fixed it incidentally
-// — it produced ["c"] then ["b","c"] before. Pinned so it cannot regress.
+// must accumulate in document order (["c"], then ["b","c"], before #135).
 func TestS13b2_NestedSeparateBlocksPlusEqualsAccumulate(t *testing.T) {
 	res := resolve(t, "srv { items = [\"a\"] }\nsrv { items += \"b\" }\nsrv { items += \"c\" }")
 	got := nestedStringSlice(t, res, "srv", "items")
@@ -133,10 +130,8 @@ srv.items += "main"`, dir)
 }
 
 // #135 regression: a within-file `+=` chain in a NESTED include (mounted under
-// an object key) must keep its chain bottom across the object merge. The nested
-// merge routes through deepMerge, which must stitch the earlier include's full
-// within-file prior (not just its last assignment) — the single-write nested
-// test above does not exercise this.
+// an object key) must keep its first appends across the object merge. The
+// single-write nested test above does not exercise this.
 func TestS13b2_NestedMultiWriteEarlierIncludeKeepsChainBottom(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a.conf"), `srv { items += "a1"`+"\n"+`items += "a2" }`)
@@ -162,12 +157,8 @@ srv.items += "main"`, dir)
 	}
 }
 
-// selfRefFullKey matches on the final path segment (for relativization
-// robustness), so a NON-self-ref concat whose cross-key ref shares a leaf name
-// (`items = ${other.items} [..]`) trips the deepMerge self-ref-stitch and records
-// a spurious prior. This must stay harmless: the live value is not a self-ref, so
-// it resolves via its real path and never consults the spurious prior. Pinned so
-// the (currently inert) false-positive cannot silently start corrupting results.
+// A reference to another key with the same last segment
+// (`items = ${other.items} [..]`) is not a self-reference.
 func TestS13b2_CrossKeyRefWithCollidingLeafIsNotSelfRef(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a.conf"), `srv { items = ["a1"] }`)
