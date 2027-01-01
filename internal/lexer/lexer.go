@@ -653,6 +653,11 @@ func (l *Lexer) parseSubstBody(startLine, startCol int) Token {
 				if !ok2 || !isUnquotedSubstChar(c) {
 					break
 				}
+				if c == '/' && l.pos+1 < len(l.src) && l.src[l.pos+1] == '/' {
+					// A comment starts here (S2.1), so nothing closes the
+					// substitution (xx.hocon#200).
+					return Token{Type: TokenError, Value: "'//' starts a comment, which is not allowed inside ${...} (quote the path element to use '//' as text)", Line: startLine, Col: l.col}
+				}
 				curText.WriteRune(l.advance())
 			}
 
