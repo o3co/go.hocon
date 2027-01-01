@@ -61,14 +61,6 @@ func (o *ObjectVal) Keys() []string {
 	return r
 }
 
-// EmptyLike is an object with no keys that merges with a fallback as o does,
-// as far as shape's own assignments decide it (KeyShape).
-func (o *ObjectVal) EmptyLike(shape *ObjectVal) *ObjectVal {
-	out := newObjectVal()
-	out.flag, out.weight = o.flag && shape.flag, o.weight
-	return out
-}
-
 // NewObjectVal creates an empty ObjectVal (exported for use by hocon package).
 func NewObjectVal() *ObjectVal { return newObjectVal() }
 
@@ -115,17 +107,15 @@ type Result struct {
 	Root *ObjectVal
 }
 
-// CheckDepth holds root, the result or the part of it the caller keeps, to
-// the nesting-depth limit (go.hocon#233): no value of the config nests more
-// than window.MaxDepth objects and lists. It runs after resolution for every
-// caller (Options.DeferDepthCheck only lets ResolveWith run it on what it
-// keeps).
+// checkDepth holds the result to the nesting-depth limit (go.hocon#233): no
+// value of the config nests more than window.MaxDepth objects and lists.
 //
 // Values are shared (a substitution's result is reused wherever it is
 // spliced), so heights are memoized per value and the walk is linear in the
 // values, not in the tree they unfold to; it is iterative, so neither a deep
 // value nor its own check can exhaust the stack.
-func (res *Result) CheckDepth(root *ObjectVal) error {
+func (res *Result) checkDepth() error {
+	root := res.Root
 	heights := map[Val]int{}
 	kids := func(v Val) ([]Val, int) {
 		switch t := v.(type) {
@@ -223,10 +213,6 @@ type Options struct {
 	// AllowUnresolved keeps what cannot be resolved in place as Kept values
 	// instead of returning a ResolveError (resolution-model §8.2).
 	AllowUnresolved bool
-	// DeferDepthCheck leaves the nesting-depth check of the result to the
-	// caller (Result.CheckDepth), for a caller that drops part of the result
-	// first (ResolveWith keeps only the receiver's paths).
-	DeferDepthCheck bool
 }
 
 // ResolveError wraps resolution failures.

@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING: `ResolveWith` looks substitutions up in the source only
+  ([xx.hocon#202](https://github.com/o3co/xx.hocon/issues/202)),** as
+  Lightbend does. It used to look in the receiver first: with the receiver
+  `x = ${a}`, `a = 1`, a source `a = 2` gave `x = 1`, and a source without `a`
+  too. Now `x` is 2, and without `a` in the source it is a `*ResolveError`
+  (for `${?a}`, `x` is left out).
+  - The source's own value at a key of the receiver is never merged in:
+    `a.x = ${?m}` with a source `a.x = 2` and no `m` gives `a = {}`.
+  - A look-back still reads the receiver's own earlier value: `a = [1]`,
+    `a += 2` is `[1, 2]` whatever the source holds.
+  - After a partial `ResolveWith` (`WithAllowUnresolved(true)`) the values
+    found are in place, and optional substitutions not found are left out. A
+    later resolve looks up what is left in the result and its fallbacks.
+  - A nil source is an empty one. It used to resolve the receiver on its own.
+
+  **Workaround**: to look up in the receiver too, pass both as the source:
+  `both, err := c.WithFallback(source).Resolve(opts)`, then
+  `c.ResolveWith(both, opts)`.
 - **BREAKING: an include that is not closed, or that is followed by
   something else on its line, is a `*ParseError`
   ([xx.hocon#129](https://github.com/o3co/xx.hocon/issues/129)).** Most of

@@ -55,9 +55,10 @@ func TestResolutionLimitError(t *testing.T) {
 }
 
 // The weight limit grows by 10,000 for each document value. 2,490,250 units
-// need 250 values: ResolveWith counts the receiver and the source each with
-// its root (§10.3), WithFallback the merged document with one.
-func TestResolutionLimitCountsTheDocuments(t *testing.T) {
+// need 250 values: WithFallback counts the merged document with one root
+// (§10.3). ResolveWith looks the ring up in the source, so it has no cycle to
+// break there, and counts nothing.
+func TestResolutionLimitCountsTheDocument(t *testing.T) {
 	deferred, err := hocon.ParseStringWithOptions(objectRing(), hocon.DefaultParseOptions().WithResolveSubstitutions(false))
 	if err != nil {
 		t.Fatal(err)
@@ -71,8 +72,7 @@ func TestResolutionLimitCountsTheDocuments(t *testing.T) {
 		values  int // of the other document
 		loads   bool
 	}{
-		{"ResolveWith, 81 + 168", with, 168, false},
-		{"ResolveWith, 81 + 169", with, 169, true},
+		{"ResolveWith", with, 3, true},
 		{"WithFallback, 81 + 169 - 1", merged, 169, false},
 		{"WithFallback, 81 + 170 - 1", merged, 170, true},
 	} {
@@ -84,7 +84,7 @@ func TestResolutionLimitCountsTheDocuments(t *testing.T) {
 			t.Errorf("%s: err = %v, want it to load: %v", tc.name, err, tc.loads)
 		}
 	}
-	if err := with(nil); !errors.Is(err, hocon.ErrResolutionLimit) {
+	if err := with(nil); err != nil {
 		t.Errorf("ResolveWith(nil): %v", err)
 	}
 }

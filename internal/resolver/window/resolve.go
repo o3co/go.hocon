@@ -37,9 +37,6 @@ type Options struct {
 	LookupEnv func(string) (string, bool)
 	// AllowUnresolved keeps what cannot be resolved (§8.2).
 	AllowUnresolved bool
-	// Documents are the roots whose values the weight limit is sized by
-	// (§10.3), each counted on its own; nil for the resolved root alone.
-	Documents []Object
 	// OriginDescription prefixes error messages.
 	OriginDescription string
 }
@@ -110,10 +107,6 @@ func Resolve(root Object, opts Options) (Object, error) {
 }
 
 func newResolver(root Object, opts Options) *resolver {
-	documents := opts.Documents
-	if documents == nil {
-		documents = []Object{root}
-	}
 	return &resolver{
 		root:        root,
 		opts:        opts,
@@ -123,7 +116,7 @@ func newResolver(root Object, opts Options) *resolver {
 		interned:    map[string]*Stack{},
 		substituted: map[[2]uint64]*Substituted{},
 		active:      map[activeKey]bool{},
-		limits:      limits{documents: documents},
+		limits:      limits{document: root},
 	}
 }
 
@@ -854,6 +847,9 @@ func (r *resolver) resolveSubst(s *Subst, view *View, restrict *Rest) (Val, erro
 // substitute is §6.1 (with the substitution memo of §5.1) around the lookup
 // of §7.2.
 func (r *resolver) substitute(s *Subst, view *View, restrict *Rest) (Val, error) {
+	if s.Undefined {
+		return r.undefined(s)
+	}
 	if hit, ok := r.memo.getSubst(s); ok {
 		if restrict == nil || restrict.Len() == 0 {
 			return hit.result, nil
@@ -977,8 +973,8 @@ func (r *resolver) lookup(s *Subst, view *View, restrict *Rest, mark *int) (Val,
 	}
 	*mark = r.memo.mark()
 	if slot == nil {
-		if env, err := r.fromEnv(s); err != nil || env != nil { // step 3
-			return env, err
+		if env := fromEnv(r.opts.LookupEnv, s); env != nil { // step 3
+			return env, nil
 		}
 		if empty != nil {
 			return nil, &reEntry{kind: reEmpty, empty: empty} // §6.2 (b)
@@ -1040,43 +1036,6 @@ func (r *resolver) substitutedOf(o Object, s *Subst) Object {
 		r.substituted[k] = held
 	}
 	return held
-}
-
-// fromEnv is §7.2 step 3 (E17): the full dotted path first, then the
-// original. nil when not found.
-func (r *resolver) fromEnv(s *Subst) (Val, error) {
-	names := []string{strings.Join(s.Path, ".")}
-	if s.PrefixLen > 0 {
-		names = append(names, strings.Join(s.Path[s.PrefixLen:], "."))
-	}
-	if r.opts.LookupEnv == nil {
-		return nil, nil
-	}
-	if s.ListSuffix {
-		// S13c: NAME_0, NAME_1, … as a list; the first name whose _0 is set
-		// wins entirely.
-		for _, base := range names {
-			if _, ok := r.opts.LookupEnv(base + "_0"); !ok {
-				continue
-			}
-			var items []Val
-			for i := 0; ; i++ {
-				v, ok := r.opts.LookupEnv(fmt.Sprintf("%s_%d", base, i))
-				if !ok {
-					break
-				}
-				items = append(items, NewScalar(v, ScalarString, true))
-			}
-			return NewLst(items, true), nil
-		}
-		return nil, nil
-	}
-	for _, name := range names {
-		if v, ok := r.opts.LookupEnv(name); ok {
-			return NewScalar(v, ScalarString, true), nil
-		}
-	}
-	return nil, nil
 }
 
 // undefined is §7.2 step 4: nothing found anywhere.

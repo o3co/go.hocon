@@ -1046,47 +1046,30 @@ func (c *Config) Resolve(opts ResolveOptions) (*Config, error) {
 	return out, nil
 }
 
-// filterByReceiverShape walks `resolved` and keeps only keys/paths that
-// existed in `shape` (the receiver's pre-merge tree).  At any node where
-// `shape` had a scalar/array (non-object), the resolved value at that path
-// is kept verbatim (the substitution resolved against source's lookup
-// context, but the path "belonged to" the receiver).  Where `shape` had
-// an object, recurse: keep only keys present in shape's object.
-func filterByReceiverShape(resolved, shape *resolver.ObjectVal) *resolver.ObjectVal {
-	out := resolved.EmptyLike(shape)
-	for _, k := range shape.Keys() {
-		rv, has := resolved.Get(k)
-		if !has {
-			continue
-		}
-		shapeVal, _ := shape.Get(k)
-		// If shape had an object, recurse into the resolved object (if it is one).
-		if shapeObj, shapeIsObj := shapeVal.(*resolver.ObjectVal); shapeIsObj {
-			if resolvedObj, resOk := rv.(*resolver.ObjectVal); resOk {
-				out.Set(k, filterByReceiverShape(resolvedObj, shapeObj))
-				continue
-			}
-			// Shape was object, resolved is non-object — composition barrier
-			// replaced receiver's object with source's scalar, or the object
-			// is still being merged (allowUnresolved).  Take resolved verbatim.
-		}
-		// Shape was non-object (scalar/array/placeholder) → keep the resolved
-		// value at this path verbatim.
-		out.Set(k, rv)
-	}
-	return out
-}
-
-// ResolveWith resolves substitutions in c by looking them up in source.
-// Source's keys are NOT merged into the result — differs from
-// c.WithFallback(source).Resolve(opts) which DOES include source keys.
+// ResolveWith resolves the substitutions in c by looking them up in source.
 //
-// Per E12 decision 10 (intentional Lightbend divergence): the source
-// argument MUST be resolved.  If source.IsResolved() is false, ResolveWith
-// returns ErrNotResolved BEFORE attempting to resolve the receiver.
+// Each ${...} of c is replaced by the value source has at its path, or else
+// by the environment's. c's own value at that path is not read (as in
+// Lightbend), and no key of source is added to the result: it has the keys of
+// c, and those inside the values that were put in.
+//
+// A look-back is not looked up in source: in `a = [1]` followed by
+// `a = ${a} [2]` or `a += 2`, it reads c's earlier value.
+//
+// To read c's own values too, pass them as the source: resolve
+// c.WithFallback(source) first and hand the result to c.ResolveWith.
+//
+// With opts.WithAllowUnresolved(true), a required substitution that is not
+// found stays unresolved, and an optional one is left out. The result is a
+// Config like any other: a later resolve looks up what is left in it.
+//
+// source must be resolved (E12 decision 10, a deliberate difference from
+// Lightbend): if source.IsResolved() is false, ResolveWith returns an error
+// wrapping ErrNotResolved before it resolves anything. A nil source is an
+// empty one.
 //
 // On an already-resolved receiver, ResolveWith is a no-op (returns an
-// equivalent Config) — matches the idempotency of Resolve.
+// equivalent Config), as Resolve is.
 func (c *Config) ResolveWith(source *Config, opts ResolveOptions) (*Config, error) {
 	if !opts.initialized {
 		opts = DefaultResolveOptions()
@@ -1102,42 +1085,25 @@ func (c *Config) ResolveWith(source *Config, opts ResolveOptions) (*Config, erro
 			originDescription: c.originDescription,
 		}, nil
 	}
-	// Capture receiver's shape (the pre-merge tree) for recursive filtering.
-	receiver := c.sourceTree()
-	shape := receiver.KeyShape()
-	// Resolve with source as a fallback for lookups only.
-	ropts := resolver.Options{
+	var src *resolver.ObjectVal
+	if source != nil {
+		src = source.root
+	}
+	res, left, err := resolver.ResolveTreeWith(c.sourceTree(), src, resolver.Options{
 		BaseDir:              c.parseBaseDir,
 		UseSystemEnvironment: opts.UseSystemEnvironment(),
 		AllowUnresolved:      opts.AllowUnresolved(),
-		DeferDepthCheck:      true, // checked below, on what the caller receives
-	}
-	var res *resolver.Result
-	var err error
-	if source == nil {
-		res, err = resolver.ResolveTree(receiver, ropts)
-	} else {
-		res, err = resolver.ResolveTreeWith(receiver, resolver.TreeFromObject(source.root), ropts)
-	}
+	})
 	if err != nil {
 		return nil, wrapResolveError(err, "", c.originDescription)
 	}
-	// Filter recursively by receiver's pre-merge shape — keeps only paths that
-	// existed in the receiver, at any nesting depth.
-	filtered := filterByReceiverShape(res.Root, shape)
-	if err := res.CheckDepth(filtered); err != nil {
-		return nil, wrapResolveError(err, "", c.originDescription)
-	}
-	out := &Config{
-		root:              filtered,
-		resolved:          !resolver.ContainsPlaceholders(filtered),
+	return &Config{
+		root:              res.Root,
+		tree:              left,
+		resolved:          left == nil,
 		parseBaseDir:      c.parseBaseDir,
 		originDescription: c.originDescription,
-	}
-	if !out.resolved {
-		out.tree = receiver
-	}
-	return out, nil
+	}, nil
 }
 
 // ── renderJSON ────────────────────────────────────────────────────
