@@ -19,7 +19,7 @@ another value. Start with "Upgrading from 1.14", just below. "Before" means
 The adapters module is released with it, as `adapters/v1.15.0`.
 
 Parsing takes longer than in 1.14: up to about 1.6 times as long in our
-benchmarks.
+benchmarks, old and new on the same machine.
 
 ### Upgrading from 1.14
 
@@ -32,8 +32,8 @@ configs with both versions and compare the results.
 | `c = ${d}`, then `c.x += 1` and `c.x += 2` on two lines (with `d { x = [] }`) | `[1, 2]` | `[2]`: the first append is lost | `c { x += 1, x += 2 }` |
 | `a = [init]`, `a = [${?a}, x]` | `[[init], x]` | `[x]` | `a0 = [init]`, `a = [${a0}, x]`; to extend the list, `a = ${?a} [x]` |
 | `a = { x = 1 }`, `a = ${?UNSET}`, `a = { y = 2 }` | `{ y = 2 }` | `{ x = 1, y = 2 }` | To drop `x`, `a = null` before the last line |
-| `a = 1`, `a = ${?UNSET1}`, `a = ${?UNSET2}` | `a` is missing | `1` | Nothing: the default is kept now |
-| `${?a . b}` | finds `a.b` | finds nothing | `${?a.b}` |
+| `a = 1`, `a = ${?UNSET1}`, `a = ${?UNSET2}` | `a` is missing | `1` | Remove `a = 1` |
+| `${?a . b}` | finds what `a.b = 1` sets | finds what `a . b = 1` sets, or nothing | `${?a.b}` |
 
 **Configs that no longer load:**
 
@@ -44,10 +44,11 @@ configs with both versions and compare the results.
 | `b = ${a}`, where `a = ${?UNSET}` has no value | `b = ${?a}`, or a default for `a` |
 | `a = ${?UNSET} ${x}`, where `x` is a list or an object | No space: `a = ${?UNSET}${x}` |
 | `o = { old = ${o}, v = 2 }` or `a = [${a}, x]`: a required reference to the key it is written in | Give the earlier value its own key: `o0 { v = 1 }`, `o = { old = ${o0}, v = 2 }` |
+| `a = ${b.k}` on a line before `b = 5` and `b = { k = ${c} }`: an object with a substitution, over a value that is not an object | Move `a` below `b`, or remove `b = 5` |
 | `a = [1] text` or `a = [1] { x = 1 }`, even if a later line sets `a` again | Remove the line |
 | `+=` inside a list: `l = [{ k += 1 }]` | `l = [{ k = [1] }]` |
 | `include "x.conf" b = 2` on one line | A newline or a comma before `b` |
-| `${x//y}`, `${?x//y}` | `${"x//y"}` |
+| `${x//y}`, `${?x//y}` | `${"x//y"}`, `${?"x//y"}` |
 | `${a . b}` | `${a.b}` |
 
 **Code that calls the library:**
@@ -166,6 +167,10 @@ functions and types of the API are the same.
 - An optional substitution with no value, then a space and a substitution of a
   list or an object: `a = ${?UNSET} ${x}` with `x = [1]` was `[1]`. The space
   is text, which cannot stand next to a list. Write `${?UNSET}${x}`.
+- A reference to a key of an object that holds a substitution and is written
+  over a value that is not an object, if the reference is resolved first:
+  `a = ${b.k}`, `b = 5`, `b = { k = ${c} }`, `c = 2` was `a = 2`. Move `a`
+  below `b`, or remove `b = 5`.
 - A list or an object written next to text, or next to the other kind, in a
   value that a later line replaces: `a = [1] x`, `a = 2` was `{ a = 2 }`. Remove
   the line.
