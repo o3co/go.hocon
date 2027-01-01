@@ -182,3 +182,19 @@ jobs:
           # go test, not go build: it compiles the test files too, so a core
           # change that only breaks tests is caught here as well.
           GOFLAGS=-mod=mod go test -count=1 ./...
+
+  # The one check branch protection requires from this workflow: the matrix
+  # names above change with the versions they test, this name does not.
+  tests-passed:
+    name: tests passed
+    needs: [test, test-adapters, test-adapters-consumer]
+    # Without always(), a failed need skips this job, and a skipped job
+    # satisfies a required check.
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every job above succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$NEEDS" || { echo "$NEEDS"; exit 1; }
