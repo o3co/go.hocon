@@ -8,6 +8,8 @@
 
 package window
 
+import "slices"
+
 // ResolveWith (§8.4): the substitutions of a document replaced by the values
 // of a source.
 //
@@ -21,8 +23,9 @@ package window
 // the field. A substitution is one when it is assigned to a field, alone or in
 // a concatenation; its path is that field or inside it; and something assigned
 // earlier may define the field (`x = ${o}`, then `x.a += 2`, too). Inside an
-// object or a list (`a = [1]`, then `a = [${a}]`) it is not: Lightbend reads
-// the source there.
+// object it is not one for the field that holds the object, and inside a list
+// nothing is, however deep (`a = [1]`, then `a = [${a}]`, or
+// `a = [{ b = 1, b = ${a.b} }]`): Lightbend reads the source there.
 
 // ReplaceMode is what Replace makes the copy for.
 type ReplaceMode int
@@ -45,7 +48,7 @@ const (
 // is frozen.
 func Replace(document, source Object, lookupEnv func(string) (string, bool), mode ReplaceMode) Object {
 	r := &replacer{source: source, lookupEnv: lookupEnv, mode: mode}
-	out := r.object(document, nil, false)
+	out := r.object(document, nil, earlier{})
 	Freeze(out)
 	return out
 }
@@ -59,39 +62,53 @@ type replacer struct {
 // earlier is what is assigned to a field before the assignment the walk is
 // in.
 type earlier struct {
-	any    bool
-	object bool // something that is an object, or may become one
+	any bool
+	// object: the last one is an object, or may become one. A scalar or a list
+	// hides what is assigned before it.
+	object bool
+	// inList: the field is inside a list, where nothing is looked back to.
+	inList bool
 }
 
-func earlierIn(st []Val) earlier {
-	for _, v := range st {
-		switch v.(type) {
-		case *Scalar, *Lst:
-		default:
-			return earlier{any: true, object: true}
-		}
+// inside is for the fields of an object assigned here.
+func (e earlier) inside() earlier {
+	return earlier{any: e.object, object: e.object, inList: e.inList}
+}
+
+// then is for the next assignment, v being this one's value.
+func (e earlier) then(v Val) earlier {
+	return earlier{any: true, object: mayBeAnObject(v), inList: e.inList}
+}
+
+// mayBeAnObject reports that v is an object, or may become one.
+func mayBeAnObject(v Val) bool {
+	switch x := v.(type) {
+	case *Scalar, *Lst:
+		return false
+	case *Concat:
+		// Judged by what the pieces join to (§1.3): a list makes it a list.
+		isList := func(p Val) bool { _, ok := p.(*Lst); return ok }
+		return !slices.ContainsFunc(x.Pieces, isList) && slices.ContainsFunc(x.Pieces, mayBeAnObject)
 	}
-	return earlier{any: true}
+	return true
 }
 
-// object is o with its fields replaced. open: something assigned earlier may
-// define keys of o.
-func (r *replacer) object(o Object, path Path, open bool) *Obj {
+// object is o, assigned where before is what came earlier, with its fields
+// replaced.
+func (r *replacer) object(o Object, path Path, before earlier) *Obj {
 	out := NewObj(nil, o.Flag(), false)
 	for _, k := range o.FieldKeys() {
 		p := joinPath(path, k)
 		es := o.GetField(k).Stack.E()
+		before := before.inside()
 		for i := len(es) - 1; i >= 0; i-- {
 			// An assignment left out is none to look back to.
-			slot := out.fields.Get(k)
-			before := earlier{any: open, object: open}
-			if slot != nil {
-				before = earlierIn(slot.Stack.E())
-			}
 			v := r.value(es[i], p, before)
 			if v == nil {
 				continue
 			}
+			before = before.then(v)
+			slot := out.fields.Get(k)
 			if slot == nil || r.mode == ForKeeping || objectOnObject(v, slot.Stack) {
 				write(out, k, []Val{v}, path) // §2.2
 			} else {
@@ -115,22 +132,22 @@ func objectOnObject(v Val, st *Stack) bool {
 func (r *replacer) value(v Val, path Path, before earlier) Val {
 	switch x := v.(type) {
 	case *Lst:
-		return NewLst(r.each(x.Items, path, earlier{}), x.Built)
+		return NewLst(r.each(x.Items, path, earlier{inList: true}), x.Built)
 	case Object:
-		return r.object(x, path, before.object)
+		return r.object(x, path, before)
 	case *Concat:
 		pieces := r.each(x.Pieces, path, before)
 		if len(pieces) == 0 {
 			return nil
 		}
 		if r.mode == ForKeeping {
-			if joined := joinedNow(pieces, x); joined != nil {
+			if joined := joinedNow(pieces, x, path); joined != nil {
 				return joined
 			}
 		}
 		return NewConcat(pieces, x.FPath, x.Line, x.Col)
 	case *Subst:
-		if before.any && hasPrefix(x.Path, path) {
+		if before.any && !before.inList && hasPrefix(x.Path, path) {
 			return x
 		}
 		return r.subst(x)
@@ -188,11 +205,14 @@ func (r *replacer) find(path Path) Val {
 // joinedNow is the value pieces join to (§1.4), or nil: a piece is still a
 // substitution, or the pieces do not join, an error for the resolver to raise
 // if it gets there.
-func joinedNow(pieces []Val, c *Concat) Val {
+func joinedNow(pieces []Val, c *Concat, path Path) Val {
 	for _, p := range pieces {
 		if _, ok := p.(*Subst); ok {
 			return nil
 		}
+	}
+	if o := joinObjects(pieces, path); o != nil {
+		return o
 	}
 	joined, err := consolidate(pieces, true, c.Line, c.Col)
 	if err != nil || len(joined) != 1 {
