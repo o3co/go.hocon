@@ -141,32 +141,41 @@ func BuildTree(root *parser.ObjectNode, opts Options) (*Tree, error) {
 // ResolveTree is phase 2: the resolved document. Under AllowUnresolved the
 // result may hold Kept values.
 func ResolveTree(t *Tree, opts Options) (*Result, error) {
-	return resolveTree(t, nil, opts)
-}
-
-// ResolveTreeWith resolves receiver with source as its fallback for lookups
-// (E12 decision 9; the caller keeps only the receiver's keys). The weight
-// limit counts the values of both, each as its own root (§10.3).
-func ResolveTreeWith(receiver, source *Tree, opts Options) (*Result, error) {
-	return resolveTree(MergeTrees(receiver, source), []window.Object{receiver.root, source.root}, opts)
-}
-
-func resolveTree(t *Tree, documents []window.Object, opts Options) (*Result, error) {
 	out, err := window.Resolve(t.root, window.Options{
 		LookupEnv:       lookupEnv(opts.UseSystemEnvironment),
 		AllowUnresolved: opts.AllowUnresolved,
-		Documents:       documents,
 	})
 	if err != nil {
 		return nil, translate(err, "")
 	}
 	res := &Result{Root: toObjectVal(out)}
-	if !opts.DeferDepthCheck {
-		if err := res.CheckDepth(res.Root); err != nil {
-			return nil, err
-		}
+	if err := res.checkDepth(); err != nil {
+		return nil, err
 	}
 	return res, nil
+}
+
+// ResolveTreeWith resolves receiver with each substitution looked up in
+// source instead of receiver (§8.4). nil is an empty source. If something is
+// left unresolved (AllowUnresolved), left is the tree of the result, in which
+// what was found is in place; else it is nil.
+func ResolveTreeWith(receiver *Tree, source *ObjectVal, opts Options) (res *Result, left *Tree, err error) {
+	if source == nil {
+		source = newObjectVal()
+	}
+	src := treeFromObject(source, nil, true)
+	window.Freeze(src)
+	replaced := func(mode window.ReplaceMode) *Tree {
+		return &Tree{root: window.Replace(receiver.root, src, lookupEnv(opts.UseSystemEnvironment), mode)}
+	}
+	res, err = ResolveTree(replaced(window.ForResolving), opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ContainsPlaceholders(res.Root) {
+		left = replaced(window.ForKeeping)
+	}
+	return res, left, nil
 }
 
 // Resolve is both phases, as the default parse does: the environment
@@ -240,7 +249,7 @@ func (m resolvedMerge) merge(top, below Val) Val {
 }
 
 // TreeFromObject is a resolved object as a tree (a .properties include, a
-// resolved Config handed to WithFallback or ResolveWith). A string counts as
+// resolved Config handed to WithFallback). A string counts as
 // quoted, as in Lightbend's fromAnyRef and .properties parsing, unless a
 // resolve made it from an unquoted one; an object ignores fallbacks when a
 // resolve made it from one that does. nil is an empty object (the zero
@@ -252,28 +261,30 @@ func TreeFromObject(o *ObjectVal) *Tree {
 	if o == nil {
 		o = newObjectVal()
 	}
-	obj := treeFromObject(o, nil)
+	obj := treeFromObject(o, nil, false)
 	window.Freeze(obj)
 	return &Tree{root: obj}
 }
 
-func treeFromObject(o *ObjectVal, path window.Path) *window.Obj {
+// treeFromObject converts o at path. copied: a source whose values
+// substitutions copy, so none of its objects ignores fallbacks (§5.5).
+func treeFromObject(o *ObjectVal, path window.Path, copied bool) *window.Obj {
 	fm := &window.FieldMap{M: map[string]*window.Slot{}}
 	for _, k := range o.keys {
 		p := append(append(window.Path(nil), path...), k)
-		fm.Set(k, window.NewSlot(k, window.NewStack(fromPublic(o.values[k], p)), p, false, nil))
+		fm.Set(k, window.NewSlot(k, window.NewStack(fromPublic(o.values[k], p, copied)), p, false, nil))
 	}
-	return window.NewObj(fm, o.flag, false)
+	return window.NewObj(fm, o.flag && !copied, false)
 }
 
-func fromPublic(v Val, path window.Path) window.Val {
+func fromPublic(v Val, path window.Path, copied bool) window.Val {
 	switch t := v.(type) {
 	case *ObjectVal:
-		return treeFromObject(t, path)
+		return treeFromObject(t, path, copied)
 	case *ArrayVal:
 		items := make([]window.Val, len(t.Elements))
 		for i, e := range t.Elements {
-			items[i] = fromPublic(e, path)
+			items[i] = fromPublic(e, path, false)
 		}
 		return window.NewLst(items, false)
 	case *ScalarVal:
@@ -308,28 +319,6 @@ func pendingView(o window.Object) *ObjectVal {
 			}
 		}
 		out.set(k, keptField(st))
-	}
-	return out
-}
-
-// KeyShape is the keys a tree defines, for ResolveWith (E12 decision 9): a
-// key whose top assignment is an object is walked into; any other key is a
-// null, which keeps its whole resolved value. An object of it is flagged when
-// the tree's own assignments may hide a fallback's.
-func (t *Tree) KeyShape() *ObjectVal { return keyShape(t.root, t.root.Flag(), false) }
-
-// open is set below an object that has assignments below it: what those give
-// is not known here, so they may hide a fallback's.
-func keyShape(o window.Object, flag, open bool) *ObjectVal {
-	out := newObjectVal()
-	out.flag = flag || open
-	for _, k := range o.FieldKeys() {
-		st := o.GetField(k).Stack
-		if child, ok := st.Top().(window.Object); ok {
-			out.set(k, keyShape(child, child.Flag(), open || st.Len() > 1))
-		} else {
-			out.set(k, &ScalarVal{Raw: "null", Type: ScalarNull})
-		}
 	}
 	return out
 }

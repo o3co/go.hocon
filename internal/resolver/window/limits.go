@@ -20,7 +20,7 @@ import "fmt"
 //
 //   - lookups: the substitutions that start resolving, at most lookupLimit;
 //   - weight: what concatenations join and unrestricted lookups return, at
-//     most weightPerValue for each value of the documents.
+//     most weightPerValue for each value of the document.
 //
 // Outside a region nothing is counted, so a document without a cycle break is
 // never limited. Past a limit the resolve fails (KindLimit); no optional
@@ -37,13 +37,13 @@ const (
 
 // limits are the counts of one resolve, summed over its regions.
 type limits struct {
-	// documents are the roots whose values V counts, each on its own.
-	documents []Object
-	armed     bool
-	lookups   int
-	weight    int64
-	// budget is B, counted when it is first needed: the documents do not
-	// change while they are resolved.
+	// document is the root whose values V counts.
+	document Object
+	armed    bool
+	lookups  int
+	weight   int64
+	// budget is B, counted when it is first needed: the document does not
+	// change while it is resolved.
 	budget  int64
 	weigher Weigher
 }
@@ -110,9 +110,7 @@ func (l *limits) join(c *Concat, pieces []Val) error {
 
 func (l *limits) charge(n int64, at Path, line, col int) error {
 	if l.budget == 0 {
-		for _, d := range l.documents {
-			l.budget += weightPerValue * documentValues(d)
-		}
+		l.budget = weightPerValue * documentValues(l.document)
 	}
 	l.weight += n
 	if l.weight > l.budget {

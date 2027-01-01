@@ -715,7 +715,11 @@ type Subst struct {
 	ListSuffix bool
 	Line, Col  int
 	Root       *Subst
-	marker     markerKey
+	// Undefined is set by Replace, never by a parse: nothing defines the
+	// substitution, whatever the document holds at its path, so it is not
+	// looked up.
+	Undefined bool
+	marker    markerKey
 }
 
 // NewSubst is a new substitution. root is nil for a document one.

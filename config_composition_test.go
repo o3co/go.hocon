@@ -23,7 +23,7 @@ func TestZeroConfigComposes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deferred, err := hocon.ParseStringWithOptions("a = 1, b = ${a}", hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+	deferred, err := hocon.ParseStringWithOptions("a = 1, b = ${?a}", hocon.DefaultParseOptions().WithResolveSubstitutions(false))
 	if err != nil {
 		t.Fatal(err)
 	}

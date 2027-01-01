@@ -647,7 +647,8 @@ func write(obj *Obj, k string, top []Val, path Path) {
 			cp := newFieldMap()
 			for _, kk := range eo.fields.Keys {
 				s := eo.fields.M[kk]
-				cp.Set(kk, NewSlot(kk, s.Stack, s.Path, s.Synth, nil))
+				// Its own stacks too: pushOnTop writes one in place.
+				cp.Set(kk, NewSlot(kk, NewStack(s.Stack.E()...), s.Path, s.Synth, nil))
 			}
 			eo = NewObj(cp, eo.flag, false)
 			ex.Stack = NewStack(eo)
@@ -937,6 +938,30 @@ func consolidate(pieces []Val, atParse bool, line, col int) ([]Val, error) {
 		}
 	}
 	return out, nil
+}
+
+// joinObjects is consolidate at parse time for the concatenation at path when
+// it is objects that merge (and the whitespace rule 3 drops), or nil when it is
+// not.
+// Each piece is written into one object, so N pieces join in O(N).
+func joinObjects(pieces []Val, path Path) Object {
+	for i, p := range pieces {
+		o, ok := p.(Object)
+		if ok && o.Flag() || !ok && (i == 0 || !isWhitespaceString(p)) {
+			return nil
+		}
+	}
+	out := NewObj(nil, false, false)
+	for _, p := range pieces {
+		o, ok := p.(Object)
+		if !ok {
+			continue
+		}
+		for _, k := range o.FieldKeys() {
+			write(out, k, o.GetField(k).Stack.E(), path)
+		}
+	}
+	return out
 }
 
 // WithFallback is §8.3 withFallback: the receiver's root on top of the
