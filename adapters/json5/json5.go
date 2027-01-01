@@ -56,6 +56,7 @@ import (
 
 	"github.com/o3co/go.hocon"
 	"github.com/o3co/go.hocon/adapters/internal/bom"
+	"github.com/o3co/go.hocon/adapters/internal/depth"
 	"github.com/o3co/go.hocon/adapters/internal/tree"
 )
 
@@ -115,6 +116,9 @@ type parser struct {
 	line   int // 0-based; reported 1-based
 	lineAt int // byte offset where the current line starts
 	origin string
+	// nesting is the depth of the object or array about to be opened; the
+	// root is 0. It bounds the recursion of parseValue (depth.MaxNesting).
+	nesting int
 }
 
 func (p *parser) errf(format string, args ...any) error {
@@ -229,10 +233,8 @@ func (p *parser) parseValue() (any, error) {
 	}
 	r, _ := p.rune()
 	switch {
-	case r == '{':
-		return p.parseObject()
-	case r == '[':
-		return p.parseArray()
+	case r == '{' || r == '[':
+		return p.parseContainer(r)
 	case r == '"' || r == '\'':
 		return p.parseString(byte(r))
 	case r == '+' || r == '-' || r == '.' || (r >= '0' && r <= '9'):
@@ -240,6 +242,20 @@ func (p *parser) parseValue() (any, error) {
 	default:
 		return p.parseKeyword()
 	}
+}
+
+// parseContainer parses the object or array that open starts, one level deeper
+// than what surrounds it.
+func (p *parser) parseContainer(open rune) (any, error) {
+	if err := depth.CheckNesting(p.nesting); err != nil {
+		return nil, p.errf("%s", err)
+	}
+	p.nesting++
+	defer func() { p.nesting-- }()
+	if open == '{' {
+		return p.parseObject()
+	}
+	return p.parseArray()
 }
 
 // parseKeyword handles true/false/null and rejects Infinity/NaN by name so

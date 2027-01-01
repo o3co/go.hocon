@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — `adapters`: a deeply nested document ended the process ([#234](https://github.com/o3co/go.hocon/issues/234))
+
+- **`adapters/json5` had no nesting limit of its own.** Its decoder recursed
+  once per level, so enough nesting exhausted Go's 1 GB goroutine stack before
+  `FromMap` saw the tree, and no `recover` catches that. A document nested more
+  than 5,000 levels deep, the limit the parser and `FromMap` already have, is
+  now an error with the line and column.
+- `adapters/toml`: one dotted key or table header of 200,000 segments took
+  more than 4 GB while the decoded document was being converted. The
+  conversion now stops at the same limit.
+- `adapters/yaml`: `FromValue` returns the same error for a tree nested deeper,
+  including a map that contains itself, which used to recurse until the process
+  died.
+- `FromMap` already refused such documents when the decoder got that far. The
+  one that used to load is a JSON5 document whose too deep value is replaced by
+  a later duplicate key.
+- `adapters/yaml`'s `Parse` still leaves the limit on YAML text to
+  goccy/go-yaml, which refuses nesting past 10,000 levels, but only after it has
+  parsed the text; that takes memory quadratic in the depth (2.6 GB for 40,000
+  nested arrays). Check the size of YAML you do not trust before parsing it.
 ### Changed — **BREAKING**: a new resolution layer
 
 go.hocon now resolves by the model that py, rs and ts.hocon share
