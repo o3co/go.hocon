@@ -188,7 +188,7 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
   status: ✅ (backtick was accepted until xx.hocon#68 — the ✅ predating that fix was unverified for this member of the forbidden set)
 
 - **S8.2** `//` inside an unquoted string starts a comment — §Unquoted strings (L248)
-  tests: spec_phase5_test.go (TestSpec_S8_2_SlashSlashInUnquoted_Spec)
+  tests: spec_phase5_test.go (TestSpec_S8_2_SlashSlashInUnquoted_Spec); comment_start_in_substitution_test.go (inside `${…}`)
   status: ✅ — Fixed 2026-08-17 ([#76](https://github.com/o3co/go.hocon/issues/76)): the
   unquoted-token scan stops at `//`, so `foo = bar//baz` is the value "bar" followed by a
   comment (mirrors ts.hocon's `isUnquotedContinue`). A single `/` stays part of the token
@@ -328,7 +328,7 @@ This file extends [`xx.hocon/docs/spec-checklist.md`](https://github.com/o3co/xx
 ## S11. Path expressions
 
 - **S11.1** `.` outside quoted is a path separator — §Path expressions (L483)
-  tests: internal/parser/parser_test.go:38 (TestParser_DotNotation); config_test.go:152 (TestConfig_NestedPath); testdata/hocon/subst-tokenize/st05-unquoted-dot-chain.conf (fixture)
+  tests: internal/parser/parser_test.go:38 (TestParser_DotNotation); config_test.go:152 (TestConfig_NestedPath); testdata/hocon/subst-tokenize/st05-unquoted-dot-chain.conf (fixture); whitespace_next_to_dot_in_substitution_test.go
   status: ✅
 
 - **S11.2** `.` inside quoted is literal — §Path expressions (L484)
