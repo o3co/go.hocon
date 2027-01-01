@@ -308,8 +308,7 @@ without the file name. For a `.properties` file and for a
   escape (\u0009)`.
 - **Workaround**: write the character as an escape (`\t`, `\r`, `\b`, `\f`
   or `\u0001`). For a value, a triple-quoted string (`"""..."""`) also works,
-  because it keeps control characters verbatim; a `${...}` path has no
-  triple-quoted form, so use the escape there. Unquoted strings, DEL (U+007F) and C1
+  because it keeps control characters verbatim. Unquoted strings, DEL (U+007F) and C1
   (U+0080–U+009F) are unchanged and still accepted.
 - **A lexer error is now always reported as itself.** Some key and include
   paths in the parser read the next token without checking for an error, so
@@ -325,8 +324,8 @@ without the file name. For a `.properties` file and for a
   rejects. A
   multi-line string is triple-quoted only when its only C0
   characters are LF and TAB. DEL and C1 are still written verbatim. A key is
-  never triple-quoted, even when it contains LF: ts, rs and py reject a
-  triple-quoted key, so the output did not round-trip there.
+  never triple-quoted, even when it contains LF: the 1.14.x
+  releases of ts, rs and py reject a triple-quoted key.
 
 ### Fixed
 
