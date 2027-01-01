@@ -415,19 +415,19 @@ max-size  = "512MiB"
 
 ## Performance
 
-Measured on Apple M4 Pro with `go test -bench` (built-in Go benchmark framework). Each iteration includes parsing and a `GetString` lookup. Run `go test -bench=. -benchmem ./...` to reproduce.
+Measured on Apple M5 Pro (v1.15.0) with `go test -bench` (built-in Go benchmark framework). Each iteration includes parsing and a `GetString` lookup. Run `go test -bench=. -benchmem ./...` to reproduce.
 
 | Scenario | ops/sec | Time per op |
 | --- | --- | --- |
-| Small config (10 keys) | ~173,000 | ~5.8 µs |
-| Medium config (100 keys) | ~27,000 | ~38 µs |
-| Large config (1,000 keys) | ~2,000 | ~422 µs |
-| 10 substitutions | ~70,000 | ~14 µs |
-| 50 substitutions | ~16,000 | ~61 µs |
-| 100 substitutions | ~8,000 | ~121 µs |
-| Depth 5 nesting | ~168,000 | ~6.0 µs |
-| Depth 10 nesting | ~108,000 | ~9.3 µs |
-| Depth 20 nesting | ~64,000 | ~15.6 µs |
+| Small config (10 keys) | ~130,000 | ~7.8 µs |
+| Medium config (100 keys) | ~15,000 | ~67 µs |
+| Large config (1,000 keys) | ~1,400 | ~721 µs |
+| 10 substitutions | ~43,000 | ~23 µs |
+| 50 substitutions | ~9,200 | ~109 µs |
+| 100 substitutions | ~4,600 | ~217 µs |
+| Depth 5 nesting | ~120,000 | ~8.4 µs |
+| Depth 10 nesting | ~66,000 | ~15 µs |
+| Depth 20 nesting | ~34,000 | ~29 µs |
 
 For typical application configs (loaded once at startup), the parsing cost is negligible — even a 1,000-key config parses in under 1 ms.
 
@@ -437,9 +437,9 @@ For typical application configs (loaded once at startup), the parsing cost is ne
 
 ### HOCON Implementation
 
-Verified against [gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v1.5.0** on 2026-12-23.
+Compared with [gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v1.6.0**. We ran v1.5.0 on 2026-12-23; the cells that changed since come from the v1.6.0 release notes and source, read on 2027-01-01.
 
-| Feature | go.hocon | gurkankaymak/hocon v1.5.0 |
+| Feature | go.hocon | gurkankaymak/hocon v1.6.0 |
 | --- | :---: | :---: |
 | Substitutions (`${path}`) | ✅ | ✅ |
 | Optional substitutions (`${?path}`) | ✅ | ✅ |
@@ -447,11 +447,11 @@ Verified against [gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v
 | `include required(...)` / `file(...)` | ✅ | ✅ |
 | `include classpath(...)` | ❌ (by design — see [Known Limitations](#known-limitations); use [`include package(...)`](#package-includes-include-package)) | ✅ (resolved against the top-level file's directory; the working directory for `ParseString`) |
 | `include url(...)` | ❌ (by design — see [Known Limitations](#known-limitations)) | ❌ |
-| Circular include detection | ✅ | ❌ (no cycle check; the recursion ends in a "too many open files" error or a stack overflow) |
-| Array as the document root (`[1, 2]`) | ❌ (by design — see [Known Limitations](#known-limitations)) | ⚠️ (`GetRoot()` returns the array; substitutions inside it are left unresolved) |
+| Circular include detection | ✅ | ✅ (since v1.6.0) |
+| Array as the document root (`[1, 2]`) | ❌ (by design — see [Known Limitations](#known-limitations)) | ✅ (`GetRoot()` returns the array) |
 | Object/Array concatenation | ✅ | ✅ |
-| Type coercion | ✅ | ⚠️ (partial: string ↔ number/bool works, but an integer such as `1` fails `GetFloat64E`, and `GetIntSliceE` does not convert `"1"`) |
-| Duration parsing (`30s`, `5m`) | ✅ | ⚠️ (unquoted literals only; a quoted `"30s"` or one from an env var fails `GetDurationE`) |
+| Type coercion | ✅ | ✅ |
+| Duration parsing (`30s`, `5m`) | ✅ | ✅ |
 | Byte size parsing (`512MB`) | ✅ | ❌ (parses as a string) |
 | `+=` append | ✅ | ✅ |
 | Struct unmarshal | ✅ | ❌ |
@@ -460,8 +460,6 @@ Verified against [gurkankaymak/hocon](https://github.com/gurkankaymak/hocon) **v
 | Deferred resolution (parse / withFallback / resolve) | ✅ (since v1.4.0) | ✅ (since v1.3.0) |
 | `FromMap` / `Empty` value factories | ✅ (since v1.4.0) | ⚠️ (typed `Object{…}.ToConfig()`, no `map[string]any`) |
 | Minimum Go version (`go.mod`) | 1.23 | 1.17 |
-
-gurkankaymak/hocon v1.5.0 resolves an object's keys in Go's randomized map order, so it can give different results for the same input. For example, `foo.a = ${?foo.a}bar` followed by `foo.b = ${foo.a}` on the next line parses in some runs and fails with `detected substitution cycle` in others (roughly 1 run in 5 to 8 with Go 1.27 on 2026-12-23; the rate depends on the Go toolchain's map implementation).
 
 ### Config Framework
 
