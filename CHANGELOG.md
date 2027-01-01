@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0] - 2027-01-01
+
+**Minor, with breaking changes.** go.hocon now reads substitutions,
+self-references and merges as Lightbend 1.4.10 does, through a new resolution
+layer that the four o3co implementations (go, rs, ts and py) share. Most
+configs read the same; some that loaded before are now an error, and a few give
+another value. Start with "Upgrading from 1.14", just below. "Before" means
+1.14.5, the last 1.14 release.
+
+The adapters module is released with it, as `adapters/v1.15.0`.
+
+Parsing takes longer than in 1.14: up to about 1.6 times as long in our
+benchmarks.
+
+### Upgrading from 1.14
+
+**Values that change without an error.** Look for these first, or load your
+configs with both versions and compare the results.
+
+| In a config | 1.14 | 1.15.0 | To keep the old value |
+| --- | --- | --- | --- |
+| `a = -.5` | the number -0.5 | the text `"-.5"` | `a = -0.5` |
+| `c = ${d}`, then `c.x += 1` and `c.x += 2` on two lines (with `d { x = [] }`) | `[1, 2]` | `[2]`: the first append is lost | `c { x += 1, x += 2 }` |
+| `a = [init]`, `a = [${?a}, x]` | `[[init], x]` | `[x]` | `a0 = [init]`, `a = [${a0}, x]`; to extend the list, `a = ${?a} [x]` |
+| `a = { x = 1 }`, `a = ${?UNSET}`, `a = { y = 2 }` | `{ y = 2 }` | `{ x = 1, y = 2 }` | To drop `x`, `a = null` before the last line |
+| `a = 1`, `a = ${?UNSET1}`, `a = ${?UNSET2}` | `a` is missing | `1` | Nothing: the default is kept now |
+| `${?a . b}` | finds `a.b` | finds nothing | `${?a.b}` |
+
+**Configs that no longer load:**
+
+| In a config | Write instead |
+| --- | --- |
+| A tab or another control character inside `"…"` | An escape, `"a\tb"` |
+| `a = -.5e+3` | `a = -0.5e+3` |
+| `b = ${a}`, where `a = ${?UNSET}` has no value | `b = ${?a}`, or a default for `a` |
+| `a = ${?UNSET} ${x}`, where `x` is a list or an object | No space: `a = ${?UNSET}${x}` |
+| `o = { old = ${o}, v = 2 }` or `a = [${a}, x]`: a required reference to the key it is written in | Give the earlier value its own key: `o0 { v = 1 }`, `o = { old = ${o0}, v = 2 }` |
+| `a = [1] text` or `a = [1] { x = 1 }`, even if a later line sets `a` again | Remove the line |
+| `+=` inside a list: `l = [{ k += 1 }]` | `l = [{ k = [1] }]` |
+| `include "x.conf" b = 2` on one line | A newline or a comma before `b` |
+| `${x//y}`, `${?x//y}` | `${"x//y"}` |
+| `${a . b}` | `${a.b}` |
+
+**Code that calls the library:**
+
+- `ResolveWith` looks substitutions up in the source only, no longer in the
+  receiver first.
+- A syntax error in an included file is a `*ParseError`, no longer a
+  `*ResolveError` or an unexported type.
+- Getters: a path below a scalar or a list is a type error, no longer
+  `key not found`; on an unresolved `Config`, a value of the wrong type is a
+  type error, no longer `ErrNotResolved`.
+- `ErrResolutionLimit` is new: a config with a large web of optional cycles
+  fails with a `*ResolveError` that wraps it.
+
+Rarer cases, and the reasons, are in the entries below.
+
 ### Changed
 
 - **BREAKING: `//` outside quotes inside `${…}` is a parse error
@@ -59,6 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A newline, a `,`, a `}` or the end of the document must follow:
     `include "x.conf" b = 2` is an error. **Workaround**: a comma or a newline
     before `b`.
+
 ### Fixed — `adapters`: a deeply nested document ended the process ([#234](https://github.com/o3co/go.hocon/issues/234))
 
 - **`adapters/json5` had no nesting limit of its own.** Its decoder recursed
@@ -79,6 +137,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goccy/go-yaml, which refuses nesting past 10,000 levels, but only after it has
   parsed the text; that takes memory quadratic in the depth (2.6 GB for 40,000
   nested arrays). Check the size of YAML you do not trust before parsing it.
+
 ### Changed — **BREAKING**: a new resolution layer
 
 go.hocon now resolves by the model that py, rs and ts.hocon share
@@ -102,14 +161,20 @@ functions and types of the API are the same.
   `${?a}` the element is left out: `a = [init]`, `a = [${?a}, x]` is now
   `[x]`. To extend a list, concatenate: `a = ${a} [x]`; to nest the earlier
   value, give it its own key: `a0 = [init]`, `a = [${a0}, x]`.
+- A required substitution of a key whose own value has gone missing:
+  `a = ${?UNSET}`, `b = ${a}` was `{}`. Write `${?a}`, or give `a` a default.
+- An optional substitution with no value, then a space and a substitution of a
+  list or an object: `a = ${?UNSET} ${x}` with `x = [1]` was `[1]`. The space
+  is text, which cannot stand next to a list. Write `${?UNSET}${x}`.
+- A list or an object written next to text, or next to the other kind, in a
+  value that a later line replaces: `a = [1] x`, `a = 2` was `{ a = 2 }`. Remove
+  the line.
 - A path into a value that a list replaces: `a = { x = 1 }`, `a = [${a.x}]`
   was `[1]`. Give the earlier value its own key.
 - `+=` inside a list value: `x = [{ k += 1 }]` was `[{ k = [1] }]` and is a
   `*ParseError`. Write `k = [1]`. An `include` inside a list, of a file that
   leaves substitutions, is a `*ParseError` too: move the include out of the
   list.
-- A required substitution with no value below keys that a later line adds:
-  `b = ${u}`, `b.c = 1` was `{ c = 1 }`. Write `${?u}`.
 - A required self-reference in a concatenation with nothing below it, though
   a later line replaces the value: `foo = "x "${foo.a}`, `foo = { a = 1 }`
   was `{ a = 1 }`. Write `${?foo.a}`.
@@ -124,8 +189,7 @@ functions and types of the API are the same.
 
 - A stack of three or more assignments no longer loses its lower ones:
   `a = { x = 1 }`, `a = ${?u}`, `a = { y = 2 }` was `{ y = 2 }` and is
-  `{ x = 1, y = 2 }`. The same for a substitution below dotted keys: with
-  `x = { k = 1 }`, the lines `b = ${x}`, `b.c = 1`, `b.d = 2` keep `k`.
+  `{ x = 1, y = 2 }`.
 - A path into a concatenation of objects is found: `x = { u = 2 } { v = 3 }`,
   `r = ${x.u}` was an error and gives `r = 2`
   ([#250](https://github.com/o3co/go.hocon/issues/250)).
@@ -242,32 +306,6 @@ without the file name. For a `.properties` file and for a
   xx.hocon's resolution-model §0 (`CycleError`, `ResolveError`, `TypeError`, `NotResolved`,
   `ResolutionLimit`, `ParseError`), or `null` when the error has none. The library is unchanged.
 
-### Fixed — deep nesting ended the process ([#233](https://github.com/o3co/go.hocon/issues/233))
-
-- **A value nested more than 5,000 levels deep fails with an error instead
-  of crashing.** go had no nesting limit. About 860,000 nested arrays
-  exhausted Go's 1 GB goroutine stack, which the runtime reports as
-  `fatal error: stack overflow`: the process exits, and `recover` cannot
-  catch it. Depth counts objects and arrays from the root object; each
-  key-path segment before the last counts as a level, since it implies an
-  object (`a.b.c = 1` implies `a` and `b`), and `+=` counts its array.
-  - A document nested deeper is a `*ParseError`.
-  - A value that includes or substitutions would nest deeper is a
-    `*ResolveError`.
-  - `FromMap` returns an error for maps and slices nested deeper. That
-    includes a map that contains itself, which used to recurse until the
-    process died.
-
-  The limit is fixed. Lightbend 1.4.10 loads about 3,300 nested objects and
-  4,200 nested arrays, so every config it loads still loads, except a key
-  path of 5,002 to about 9,750 segments, which Lightbend parses but cannot
-  render (its render overflows at about 4,370). Substitution chains
-  (`b = ${a}`, `c = ${b}`, …) are not nesting. A value
-  as written, in a document or an included file, is held to 5,000 levels at
-  the place it is written, even if a later assignment overrides it. The
-  recursion of resolving (chains, lists, objects) is held to 100,000 levels,
-  which keeps the stack safe.
-
 ### Fixed — **BREAKING (spec fix, E8)**: a value that starts with `-.` is text, not a number ([xx.hocon#140](https://github.com/o3co/xx.hocon/issues/140))
 
 - **An unquoted run that starts with `-.` is no longer a number**, as in
@@ -288,14 +326,6 @@ without the file name. For a `.properties` file and for a
   - Every other number reads as before: `-0.5`, `-5.`, `-1.5e+3`, `.5` (text).
   - Quoted durations and byte sizes are unaffected: `"-.5s"` is still -500 ms.
 - **Workaround**: write the leading zero, `a = -0.5`, to keep a number.
-
-### Fixed — a substitution cycle written twice crashed the process ([#218](https://github.com/o3co/go.hocon/issues/218))
-
-- **`a = ${?b}` / `b = ${?a}` written twice overflowed the stack** and killed
-  the process (`fatal error: stack overflow`, not a returned error); so did the
-  required form, longer cycles, nested paths, and a repetition that came from
-  an included file. The optional form is now `{}` and the required one a
-  `*ResolveError`, as in Lightbend. The new resolution layer above does this.
 
 ### Fixed — **BREAKING (spec fix, S1.2.4)**: a raw control character inside a quoted string is a parse error ([xx.hocon#130](https://github.com/o3co/xx.hocon/issues/130))
 
@@ -327,7 +357,127 @@ without the file name. For a `.properties` file and for a
   never triple-quoted, even when it contains LF: the 1.14.x
   releases of ts, rs and py reject a triple-quoted key.
 
-### Fixed
+## [1.14.5] - 2027-01-01
+
+**Patch.** Some configs silently got a wrong value: most notably, what `b =
+${x}` gives was lost when a later line such as `b.c = 1` added to `b`. If
+that `${x}` has no value, such a config now fails, as in Lightbend, instead
+of loading without it. Not all such cases are fixed: other merges of three
+or more values can still lose the lowest
+([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)). No API is
+added. The adapters module is unchanged and stays at `adapters/v1.14.0`.
+
+### Fixed — `b = ${x}` was lost when a later line added to `b`
+
+- With `x = { k = 1 }`, the lines `b = ${x}` and `b.c = 1` gave `{ c = 1 }`:
+  a dotted key replaced the substitution. `k` is now there too, as it already
+  was for `b { c = 1 }`. It also stays when more lines without substitutions
+  follow (`b.d = 2`, `b { d = 2 }`). Other merges of three or more values can
+  still lose the lowest
+  ([xx.hocon#125](https://github.com/o3co/xx.hocon/issues/125)).
+- `WithFallback` on an unresolved receiver with `b = ${x}` and `b { c = 1 }`
+  dropped the fallback's object `b`; its keys are now merged in.
+- If that `${x}` has no value, resolving now fails with a `*ResolveError`,
+  where the dotted key used to hide it.
+
+### Fixed — a value could be missing when its file was included under a key
+
+- With `b = 1`, `a = [${?b}]`, `a = ${a}${a}`, `a = ${a} [2]` in the included
+  file, `a` was `[2]`; it is now `[1, 1, 2]`, as without the include. A
+  previous value used twice had the include's key put before its paths twice
+  (`${?w.w.b}`), so an optional substitution in it was dropped and a required
+  one was an error.
+
+## [1.14.4] - 2026-11-30
+
+**Patch.** A value nested more than 5,000 levels deep now fails with a
+`*ParseError` or `*ResolveError` instead of ending the process with a stack
+overflow (#233; `FromMap` returns an error). About 860,000 nested arrays used
+to exhaust the goroutine stack, which `recover` cannot catch. Every config
+nested 5,000 levels or less reads as before, with two documented exceptions
+that Lightbend cannot load either (key paths of 5,002–9,751 segments, and
+values composed by overriding that nest past 100,000 levels). A differential
+against 1.14.3 on 157,685 inputs changed only 6, each nested 8,000 levels or
+more. No API is added. The adapters module is unchanged and stays at
+`adapters/v1.14.0`.
+
+### Fixed — deep nesting ended the process ([#233](https://github.com/o3co/go.hocon/issues/233))
+
+- **A value nested more than 5,000 levels deep fails with an error instead
+  of crashing.** go had no nesting limit. About 860,000 nested arrays
+  exhausted Go's 1 GB goroutine stack, which the runtime reports as
+  `fatal error: stack overflow`: the process exits, and `recover` cannot
+  catch it. Depth counts objects and arrays from the root object; each
+  key-path segment before the last counts as a level, since it implies an
+  object (`a.b.c = 1` implies `a` and `b`), and `+=` counts its array.
+  - A document nested deeper is a `*ParseError`.
+  - A value that includes, substitutions or repeated self-referential
+    assignments (`a = [${?a}]` written over and over) would nest deeper is a
+    `*ResolveError`.
+  - `FromMap` returns an error for maps and slices nested deeper. That
+    includes a map that contains itself, which used to recurse until the
+    process died.
+
+  The limit is fixed. Lightbend 1.4.10 loads about 3,300 nested objects and
+  4,200 nested arrays, so every config it loads still loads, except a key
+  path of 5,002 to about 9,750 segments, which Lightbend parses but cannot
+  render (its render overflows at about 4,370). Substitution chains
+  (`b = ${a}`, `c = ${b}`, …) are not nesting and are not limited. A value
+  as written, in a document or an included file, is held to 5,000 levels at
+  the place it is written, even if a later assignment overrides it. Values
+  that overriding composes and the config never returns (a self-reference
+  folding a key's earlier value into a later one, which go resolves in some
+  cases and Lightbend does not, and the recursion of resolving them) are held
+  only to a bound twenty times deeper (100,000 levels), which keeps the stack
+  safe. So the one other config that now fails although its returned values
+  fit is one whose composed values, or whose resolution, nest more than
+  100,000 levels: for example `a = [[…${?a}…]]` with 4,999 arrays written 21
+  times and then `a = 1` (linear in size, quadratic to resolve). Lightbend
+  cannot load these either; it overflows its stack at a few thousand. A
+  differential
+  against 1.14.3 on 157,685 generated and corpus inputs found 6 that read
+  differently, each nested 8,000 levels or more; no other input changed
+  result.
+
+## [1.14.3] - 2026-11-28
+
+**Patch.** A substitution cycle written twice (`a = ${?b}` / `b = ${?a}`,
+twice) no longer crashes the process with a stack overflow (#218). Such a
+cycle now resolves as Lightbend does (`{}` for the optional form, a
+`ResolveError` for the required one), and resolution after a cut cycle is
+bounded in work and value size. Every config that loaded before reads the
+same; only inputs that crashed now load or fail with an error. Also:
+`RenderJSONForTest` and `cmd/hocon-json` write RFC 8259 JSON instead of Go
+string syntax (#215; conformance tooling only, parsing is unchanged). The
+adapters module is unchanged and stays at `adapters/v1.14.0`.
+
+### Fixed — a substitution cycle written twice crashed the process ([#218](https://github.com/o3co/go.hocon/issues/218))
+
+- **`a = ${?b}` / `b = ${?a}` written twice overflowed the stack** and killed
+  the process (`fatal error: stack overflow`, not a returned error); so did the
+  required form, longer cycles, nested paths, and a repetition that came from
+  an included file. Resolving a long ring of such optional substitutions is
+  also no longer exponential. While a key was in progress, the resolver resolved its
+  saved prior, and that prior could reach another in-progress key and resolve
+  that key's prior in turn, forever. A re-entry in an unchanged state (nothing
+  new in progress, the same prefix-prior guards, the same relevant field
+  path) is now treated as an unbreakable cycle: an optional substitution is
+  nonexistent and a required one is a `ResolveError`, as in Lightbend
+  (`{}` and `UnresolvedSubstitution` for the input above). This is an interim
+  guard; the resolver redesign in o3co/xx.hocon#67 / #125 replaces it.
+- A ring of array or string substitutions written twice doubles its value on
+  every lap; after the guard has cut a cycle, resolution now fails with
+  `resolved value too large` once the values it produces exceed 10,000 nodes
+  per node of the document, capped at 2,000,000 (string and key text count
+  too), and with `substitution cycle too complex to resolve` after 2,000,000
+  more substitution lookups, which bounds dense cycles that re-explore without
+  growing any value. Only inputs that crashed before reach either limit.
+- Every input that loaded before reads the same. Only inputs that crashed now
+  load or fail with an error. Some of those still differ from Lightbend
+  (cycles through string concatenation or nested objects); that is left to
+  the redesign.
+
+### Fixed — `RenderJSONForTest` writes RFC 8259 JSON ([#215](https://github.com/o3co/go.hocon/issues/215))
 
 - `RenderJSONForTest` now writes keys and strings as RFC 8259 JSON. It used
   `strconv.Quote`, which writes Go syntax: a control character came out as
@@ -342,17 +492,6 @@ without the file name. For a `.properties` file and for a
   - The output bytes change for some valid characters too, for example
     U+0085 and U+2028, which `strconv.Quote` wrote as `\uXXXX` and which are
     now written as-is. A JSON parser reads the same string either way.
-
-### Tests — xx.hocon#115 include-optional-prior pinned (no behaviour change)
-
-- **An included root-level value keeps the including file's prior** (S13.11 /
-  S14b.3, [xx.hocon#115](https://github.com/o3co/xx.hocon/issues/115)): `a = 1`
-  then an included `a = ${?UNSET}` stays `{"a":1}`, and an included
-  `a = ${b}` merges with a's earlier object. rs/ts/py dropped the including
-  file's value; go already matched Lightbend 1.4.9, so nothing reads
-  differently. Pinned by `include-optional-prior/io01–io16`, driven by
-  `issue115_include_optional_prior_test.go` (which also carries the cases
-  inline); `make testdata` now fetches the fixture directory.
 
 ## [1.14.2] - 2026-10-17
 
@@ -1619,7 +1758,11 @@ A subset of these fixes change observable runtime behavior. The most likely user
 - README in English and Japanese.
 - Apache 2.0 LICENSE.
 
-[Unreleased]: https://github.com/o3co/go.hocon/compare/v1.14.2...HEAD
+[Unreleased]: https://github.com/o3co/go.hocon/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/o3co/go.hocon/compare/v1.14.5...v1.15.0
+[1.14.5]: https://github.com/o3co/go.hocon/compare/v1.14.4...v1.14.5
+[1.14.4]: https://github.com/o3co/go.hocon/compare/v1.14.3...v1.14.4
+[1.14.3]: https://github.com/o3co/go.hocon/compare/v1.14.2...v1.14.3
 [1.14.2]: https://github.com/o3co/go.hocon/compare/v1.14.1...v1.14.2
 [1.14.1]: https://github.com/o3co/go.hocon/compare/v1.14.0...v1.14.1
 [1.14.0]: https://github.com/o3co/go.hocon/compare/v1.13.0...v1.14.0
