@@ -137,8 +137,8 @@ func renderKey(k string) string {
 	// string") rejects `include = 1`, so the key must be quoted to round-trip.
 	//
 	// A quoted key always takes the escaped form, never triple quotes (E18
-	// decision 3): the rs, ts and py parsers reject a triple-quoted key, so a
-	// key containing LF would not round-trip there.
+	// decision 3): the rs, ts and py parsers before 1.15.0 reject a
+	// triple-quoted key, so they could not read it back.
 	if k == "include" {
 		return escapeQuoted(k)
 	}
