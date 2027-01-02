@@ -393,10 +393,10 @@ func (c *converter) convert(v window.Val, clear bool) Val {
 		return &ArrayVal{Elements: els}
 	case window.Object:
 		if sub, ok := t.(*window.Substituted); ok && window.IsResolved(sub) {
-			return c.val(sub.Base, true)
+			return c.val(sub.Inner, true)
 		}
 		if cp, ok := t.(*window.Copied); ok {
-			return c.val(cp.Base, clear)
+			return c.val(cp.Inner, clear || cp.Clear)
 		}
 		out := newObjectVal()
 		out.flag = t.Flag() && !clear

@@ -18,9 +18,11 @@ import "iter"
 // two places share can change a result.
 type Copied struct {
 	id     uint64
-	Base   Object
-	view   *View // it was resolved in
-	memo   *memo // the resolve's
+	base   Object
+	Inner  Object // see inner
+	Clear  bool   // below a §5.5 wrapper: no object reached through fields has its flag
+	view   *View  // it was resolved in
+	memo   *memo  // the resolve's
 	cache  map[string]*Slot
 	fields *FieldMap
 	inert  tri
@@ -29,13 +31,16 @@ type Copied struct {
 
 func newCopied(base Object, view *View, m *memo) *Copied {
 	if c, ok := base.(*Copied); ok {
-		base = c.Base
+		base = c.base
 	}
-	return &Copied{id: nextID(), Base: base, view: view, memo: m, lazy: base.lazyDepth() + 1}
+	_, clear := base.(*Substituted)
+	return &Copied{id: nextID(), base: base, Inner: inner(base), Clear: clear, view: view, memo: m,
+		inert: yes, // it holds nothing but scalars, resolved lists and such objects
+		lazy:  base.lazyDepth() + 1}
 }
 
 func (x *Copied) ID() uint64     { return x.id }
-func (x *Copied) Flag() bool     { return x.Base.Flag() }
+func (x *Copied) Flag() bool     { return x.base.Flag() }
 func (x *Copied) frozen() bool   { return true }
 func (x *Copied) finished() bool { return true }
 
@@ -46,7 +51,7 @@ func (x *Copied) GetField(k string) *Slot {
 	if f, ok := x.cache[k]; ok {
 		return f
 	}
-	own := x.Base.GetField(k)
+	own := x.base.GetField(k)
 	if own == nil {
 		return nil // not recorded: the base answers it again
 	}
@@ -73,7 +78,7 @@ func (x *Copied) GetField(k string) *Slot {
 
 func (x *Copied) Fields() *FieldMap {
 	if x.fields == nil {
-		keys := x.Base.FieldKeys()
+		keys := x.FieldKeys()
 		fm := &FieldMap{M: make(map[string]*Slot, len(keys))}
 		for _, k := range keys {
 			fm.Set(k, x.GetField(k))
@@ -83,12 +88,12 @@ func (x *Copied) Fields() *FieldMap {
 	return x.fields
 }
 
-func (x *Copied) FieldKeys() []string              { return x.Base.FieldKeys() }
-func (x *Copied) NKeys() int                       { return x.Base.NKeys() }
+func (x *Copied) FieldKeys() []string              { return x.Inner.FieldKeys() }
+func (x *Copied) NKeys() int                       { return x.Inner.NKeys() }
 func (x *Copied) IsResolved() bool                 { return true }
 func (x *Copied) UnresolvedKeys() iter.Seq[string] { return func(func(string) bool) {} }
-func (x *Copied) Carries() bool                    { return x.Base.Carries() }
-func (x *Copied) Carrying() iter.Seq[string]       { return x.Base.Carrying() }
+func (x *Copied) Carries() bool                    { return x.base.Carries() }
+func (x *Copied) Carrying() iter.Seq[string]       { return x.base.Carrying() }
 func (x *Copied) lazyDepth() int                   { return x.lazy }
 func (x *Copied) knownInert() tri                  { return x.inert }
 func (x *Copied) setInert(b bool)                  { x.inert = triOf(b) }

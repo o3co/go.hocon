@@ -30,6 +30,7 @@ import "iter"
 type Substituted struct {
 	id     uint64
 	Base   Object
+	Inner  Object // see inner
 	Subst  *Subst
 	Path   Path
 	cache  map[string]*Slot
@@ -40,8 +41,8 @@ type Substituted struct {
 }
 
 func newSubstituted(base Object, s *Subst, path Path) *Substituted {
-	return &Substituted{id: nextID(), Base: base, Subst: s, Path: path, cache: map[string]*Slot{},
-		lazy: base.lazyDepth() + 1}
+	return &Substituted{id: nextID(), Base: base, Inner: inner(base), Subst: s, Path: path,
+		cache: map[string]*Slot{}, lazy: base.lazyDepth() + 1}
 }
 
 func (x *Substituted) ID() uint64   { return x.id }
@@ -96,12 +97,12 @@ func (x *Substituted) GetField(k string) *Slot {
 }
 
 // FieldKeys is exactly the base's keys (§10.2 item 6).
-func (x *Substituted) FieldKeys() []string { return x.Base.FieldKeys() }
-func (x *Substituted) NKeys() int          { return x.Base.NKeys() }
+func (x *Substituted) FieldKeys() []string { return x.Inner.FieldKeys() }
+func (x *Substituted) NKeys() int          { return x.Inner.NKeys() }
 
 func (x *Substituted) Fields() *FieldMap {
 	if x.fields == nil {
-		keys := x.Base.FieldKeys()
+		keys := x.FieldKeys()
 		fm := &FieldMap{M: make(map[string]*Slot, len(keys))}
 		for _, k := range keys {
 			fm.Set(k, x.GetField(k))
@@ -129,13 +130,16 @@ func (x *Substituted) Inert() bool                      { return objectInert(x) 
 
 func (x *Substituted) finished() bool { return x.Base.finished() }
 
-// wrapped is the object o shows the fields of under other slots, or nil.
-func wrapped(o Object) Object {
+// inner is what o is a wrapper of (Substituted, Copied), or o. It has the same
+// keys in the same order, and the same values once o is resolved, so it is asked
+// for what does not go by slots. Kept on each wrapper: a chain of references
+// wraps an object once per link.
+func inner(o Object) Object {
 	switch x := o.(type) {
 	case *Substituted:
-		return x.Base
+		return x.Inner
 	case *Copied:
-		return x.Base
+		return x.Inner
 	}
-	return nil
+	return o
 }

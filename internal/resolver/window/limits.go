@@ -380,9 +380,9 @@ func (w *Weigher) Weight(v Val) int64 {
 	case *Scalar:
 		return w.count(scalarWeight(x))
 	case *Substituted:
-		return w.Weight(x.Base)
+		return w.Weight(x.Inner)
 	case *Copied:
-		return w.Weight(x.Base)
+		return w.Weight(x.Inner)
 	case *Lst:
 		v = x.Source()
 	}

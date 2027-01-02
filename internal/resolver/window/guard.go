@@ -186,9 +186,9 @@ func heightKids(x Val) ([]Val, int) {
 	case *Substituted:
 		// The rewrite keeps the base's shape, or puts a reference (height
 		// 0) where a child was.
-		return []Val{t.Base}, 0
+		return []Val{t.Inner}, 0
 	case *Copied:
-		return []Val{t.Base}, 0
+		return []Val{t.Inner}, 0
 	case *Overlay:
 		var kids []Val
 		for l := range t.layers {

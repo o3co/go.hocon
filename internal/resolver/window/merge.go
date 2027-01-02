@@ -501,13 +501,7 @@ func (o *Overlay) FieldKeys() []string {
 	}
 	var walk func(Object)
 	walk = func(l Object) {
-		for {
-			b := wrapped(l)
-			if b == nil {
-				break
-			}
-			l = b
-		}
+		l = inner(l)
 		if done[l.ID()] {
 			return
 		}
@@ -823,7 +817,9 @@ func numericObjToList(o Object, built bool) *Lst {
 	for i, e := range eligible {
 		items[i] = e.v
 	}
-	return NewLst(items, built)
+	l := NewLst(items, built)
+	l.final = built && allFinished(items)
+	return l
 }
 
 // kindName is a value's type in a join error, as go.hocon names it.

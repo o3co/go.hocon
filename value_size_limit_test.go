@@ -199,6 +199,16 @@ func TestValueSizeLimitSharesTheSource(t *testing.T) {
 	}
 }
 
+// A list joined to an object with numeric keys is a resolved list like any
+// other, which is not resolved again where it is read again (r): that would
+// make each of its 2^40 parts.
+func TestValueSizeLimitOfAConvertedListReadAgain(t *testing.T) {
+	src := "o = { \"0\" = 1 }\n" + doubling("${o} [2]", "[P, P]", 40) + "w = { v = ${a40} }\ns = ${w}\nr = ${s.v}\n"
+	if _, err := hocon.ParseString(src); !errors.Is(err, hocon.ErrResolutionLimit) {
+		t.Errorf("err = %v, want ErrResolutionLimit", err)
+	}
+}
+
 // The size of the result is checked before all of it is put together: 1,000
 // fields that each add a key to an object of 50,000 end in the limit after
 // about 100 of them. Nothing more is put together once a merged field is past
