@@ -397,8 +397,9 @@ type Obj struct {
 	fields *FieldMap
 	flag   bool
 	frz    bool
-	// final: the result of an unrestricted resolve, which resolving again would
-	// only copy, also when it keeps something unresolved (§8.2).
+	// final: the result of an unrestricted resolve. If it is resolved,
+	// resolving it again would only copy it; if it keeps something unresolved
+	// (§8.2), that may change it.
 	final bool
 	c     objCache
 }

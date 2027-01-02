@@ -368,7 +368,7 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 		if restrict != nil { // §3.4: a list is returned unchanged
 			return x, nil
 		}
-		if x.Built { // its items are resolved already: again would only copy it
+		if x.Built && IsResolved(x) { // again would only copy it
 			return x, nil
 		}
 		if err := r.guard.enter(nil); err != nil {
@@ -404,8 +404,8 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 // document's object only for ResolveWith, where Replace puts one object of the
 // source in many places.
 func (r *resolver) resolvedAlready(o Object) bool {
-	if x, ok := o.(*Obj); ok {
-		return x.final || r.opts.Written != nil && x.IsResolved()
+	if x, ok := o.(*Obj); ok && !x.final && r.opts.Written == nil {
+		return false
 	}
 	return o.IsResolved()
 }

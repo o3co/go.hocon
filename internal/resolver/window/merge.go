@@ -28,6 +28,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"unicode"
 )
 
@@ -927,14 +928,9 @@ func join(builder []Val, right Val, lim *limits, line, col int) ([]Val, error) {
 	if (lLst || lObj) && isWhitespaceString(right) {
 		return builder, nil
 	}
-	// Rule 4: both are rendered to strings and joined.
-	ls, lOK := left.(*Scalar)
-	rs, rOK := right.(*Scalar)
-	if !lOK || !rOK {
-		return nil, stringConcatError(left, right, line, col)
-	}
-	builder[len(builder)-1] = NewScalar(ls.Raw+rs.Raw, ScalarString, true)
-	return builder, nil
+	// Rule 4: a list or an object does not join with a text. Two texts do not
+	// get here: consolidate joins them (joinedText).
+	return nil, stringConcatError(left, right, line, col)
 }
 
 // consolidate is §1.3 / §1.4: join pieces left to right (nested
@@ -943,41 +939,81 @@ func join(builder []Val, right Val, lim *limits, line, col int) ([]Val, error) {
 func consolidate(pieces []Val, lim *limits, line, col int) ([]Val, error) {
 	var out []Val
 	var own *Overlay // an overlay this call made (resolve time)
-	for _, p := range pieces {
-		flat := []Val{p}
-		if c, ok := p.(*Concat); ok {
-			flat = c.Pieces
+	pieces = flattened(pieces)
+	for i := 0; i < len(pieces); i++ {
+		q := pieces[i]
+		if len(out) == 0 || isPending(out[len(out)-1]) {
+			// Rule 4 for a whole run of scalars: one new text, not one per piece.
+			n := 0
+			q, n = joinedText(pieces[i:])
+			i += n - 1
+			out = append(out, q)
+			continue
 		}
-		for _, q := range flat {
-			if len(out) == 0 {
-				out = append(out, q)
-				continue
-			}
-			if qo, ok := q.(Object); ok && own != nil && out[len(out)-1] == Val(own) && !qo.Flag() {
-				// Rule 1 again on an overlay this call built: put the right
-				// piece on top of the same overlay instead of nesting one
-				// overlay per piece (§10.2).
-				own.pushTop(qo)
-				continue
-			}
-			left := out[len(out)-1]
-			var err error
-			out, err = join(out, q, lim, line, col)
-			if err != nil {
-				return nil, err
-			}
-			made := out[len(out)-1]
-			if made != left { // unchanged (whitespace dropped): still ours
-				fresh := made != q
-				own = nil
-				if ov, ok := made.(*Overlay); ok && lim != nil && fresh {
-					own = ov
-					own.chain = true
-				}
+		if qo, ok := q.(Object); ok && own != nil && out[len(out)-1] == Val(own) && !qo.Flag() {
+			// Rule 1 again on an overlay this call built: put the right
+			// piece on top of the same overlay instead of nesting one
+			// overlay per piece (§10.2).
+			own.pushTop(qo)
+			continue
+		}
+		left := out[len(out)-1]
+		var err error
+		out, err = join(out, q, lim, line, col)
+		if err != nil {
+			return nil, err
+		}
+		made := out[len(out)-1]
+		if made != left { // unchanged (whitespace dropped): still ours
+			fresh := made != q
+			own = nil
+			if ov, ok := made.(*Overlay); ok && lim != nil && fresh {
+				own = ov
+				own.chain = true
 			}
 		}
 	}
 	return out, nil
+}
+
+// flattened is pieces with the pieces of each Concat in its place.
+func flattened(pieces []Val) []Val {
+	isConcat := func(p Val) bool { _, ok := p.(*Concat); return ok }
+	if !slices.ContainsFunc(pieces, isConcat) {
+		return pieces
+	}
+	var out []Val
+	for _, p := range pieces {
+		if c, ok := p.(*Concat); ok {
+			out = append(out, c.Pieces...)
+		} else {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// joinedText is the scalars that pieces starts with as one text, and how many
+// they are. With fewer than two it is the first piece as it is.
+func joinedText(pieces []Val) (Val, int) {
+	n, size := 0, 0
+	for _, p := range pieces {
+		s, ok := p.(*Scalar)
+		if !ok {
+			break
+		}
+		n++
+		size += len(s.Raw)
+	}
+	if n < 2 {
+		return pieces[0], 1
+	}
+	var text strings.Builder
+	text.Grow(size)
+	for _, p := range pieces[:n] {
+		text.WriteString(p.(*Scalar).Raw)
+	}
+	return NewScalar(text.String(), ScalarString, true), n
 }
 
 // joinObjects is consolidate at parse time for the concatenation at path when

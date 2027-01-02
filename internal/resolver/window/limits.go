@@ -122,6 +122,13 @@ func (l *limits) join(c *Concat, pieces []Val) error {
 	return l.build(n, c.FPath, c.Line, c.Col)
 }
 
+// fitsResult: the value that pieces join to may be in a result. It weighs as
+// much as they do, without the 1 of each piece. Nothing is counted.
+func (l *limits) fitsResult(pieces []Val) bool {
+	n := joinWeight(pieces) - int64(len(pieces))
+	return n <= sizeAllowance || n <= l.size().result
+}
+
 // kept: c is kept with pieces (§8.2).
 func (l *limits) kept(c *Concat, pieces []Val) error {
 	return l.build(1+joinWeight(pieces), c.FPath, c.Line, c.Col)

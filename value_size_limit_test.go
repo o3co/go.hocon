@@ -180,15 +180,93 @@ func TestValueSizeLimitSharesTheSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		_, err = receiver.ResolveWith(src, hocon.DefaultResolveOptions())
-		runtime.ReadMemStats(&after)
+		mb := allocated(func() { _, err = receiver.ResolveWith(src, hocon.DefaultResolveOptions()) })
 		if !errors.Is(err, hocon.ErrResolutionLimit) {
 			t.Errorf("err = %v, want ErrResolutionLimit", err)
 		}
-		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 500 {
+		if mb > 500 {
 			t.Errorf("%d MB allocated", mb)
 		}
 	}
+}
+
+// What AllowUnresolved keeps of a ResolveWith is written anew. A value there
+// that a later assignment hides is not put together: 100 MB of text and 40
+// million items here.
+func TestValueSizeLimitOfWhatIsHidden(t *testing.T) {
+	for _, tc := range []struct {
+		refs  int
+		value string
+	}{
+		{1000, `"` + strings.Repeat("x", 100_000) + `"`},
+		{100, "[1" + strings.Repeat(", 1", 399_999) + "]"},
+	} {
+		receiver, err := hocon.ParseStringWithOptions("x = "+strings.Repeat("${t}", tc.refs)+"\nx = ${u}\ny = ${missing}\n", hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := hocon.ParseString("u = 7\nt = " + tc.value + "\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var left *hocon.Config
+		mb := allocated(func() {
+			left, err = receiver.ResolveWith(src, hocon.DefaultResolveOptions().WithAllowUnresolved(true))
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := left.GetInt("x"); got != 7 {
+			t.Errorf("x = %d, want 7", got)
+		}
+		if mb > 200 {
+			t.Errorf("%d MB allocated", mb)
+		}
+	}
+}
+
+// A concatenation of many texts makes one text, not one for each piece: 3 MB
+// here, not 30 GB.
+func TestLongConcatenationIsJoinedOnce(t *testing.T) {
+	const n = 20_000
+	text := strings.Repeat("x", 150)
+	var cfg *hocon.Config
+	var err error
+	mb := allocated(func() {
+		cfg, err = hocon.ParseString(`t = "` + text + "\"\nx = " + strings.Repeat("${t}", n) + "\n")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(cfg.GetString("x")); got != n*len(text) {
+		t.Errorf("x has %d bytes, want %d", got, n*len(text))
+	}
+	if mb > 200 {
+		t.Errorf("%d MB allocated", mb)
+	}
+}
+
+// A value that keeps something unresolved is resolved again where it is read,
+// not shared: the x of c is {w = 3} alone.
+func TestKeptValueReadAgain(t *testing.T) {
+	cfg, err := hocon.ParseStringWithOptions("a = {}\na = [${U}]\np.b = {x = ${a}}\np.b = {x = {w = 3}}\nc = ${p.b}\n", hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = cfg.Resolve(hocon.DefaultResolveOptions().WithAllowUnresolved(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.GetInt("c.x.w"); got != 3 {
+		t.Errorf("c.x.w = %d, want 3", got)
+	}
+}
+
+// allocated is how many MB f allocates in all.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return (after.TotalAlloc - before.TotalAlloc) >> 20
 }
