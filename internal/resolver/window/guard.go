@@ -189,6 +189,8 @@ func heightKids(x Val) ([]Val, int) {
 		return []Val{t.Inner}, 0
 	case *Copied:
 		return []Val{t.Inner}, 0
+	case *Flagged:
+		return []Val{t.Inner}, 0
 	case *Overlay:
 		var kids []Val
 		for l := range t.layers {

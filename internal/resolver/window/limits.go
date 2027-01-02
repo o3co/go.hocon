@@ -383,6 +383,8 @@ func (w *Weigher) Weight(v Val) int64 {
 		return w.Weight(x.Inner)
 	case *Copied:
 		return w.Weight(x.Inner)
+	case *Flagged:
+		return w.Weight(x.Inner)
 	case *Lst:
 		v = x.Source()
 	}

@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A long concatenation no longer copies its text once per piece.** 50,000
   references to a short string in one value took several seconds.
+- **A reference to a large object that replaces a list no longer copies all its
+  keys.** A few thousand such references (`p = [1]`, then `p = ${s}`) could take
+  gigabytes before the size limit above stopped them.
 
 ## [1.15.0] - 2027-01-01
 

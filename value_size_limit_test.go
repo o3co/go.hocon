@@ -382,6 +382,46 @@ func TestResolvedValueReadAgain(t *testing.T) {
 	}
 }
 
+// An object that replaces a list ignores fallbacks from there on. Setting that
+// flag does not copy the object: one of 5,000 keys gets it in 2,000 places here,
+// which the limit stops, and the fields are not made 2,000 times before that.
+func TestReferenceOverAListSharesTheObject(t *testing.T) {
+	receiver, err := hocon.ParseStringWithOptions(lines(2000, "p%[1]d = [1]\np%[1]d = ${s}\n"), hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := hocon.ParseString("s {\n" + lines(5000, "k%[1]d = 1\n") + "}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb := allocated(func() { _, err = receiver.ResolveWith(src, hocon.DefaultResolveOptions()) })
+	if !errors.Is(err, hocon.ErrResolutionLimit) {
+		t.Errorf("err = %v, want the limit", err)
+	}
+	if mb > 200 {
+		t.Errorf("%d MB allocated", mb)
+	}
+}
+
+// Such an object still ignores fallbacks once it is resolved, and one that is
+// read through it does not.
+func TestReferenceOverAListIgnoresFallbacks(t *testing.T) {
+	cfg, err := hocon.ParseString("s = {k = {x = 1}}\nc = ${s}\na = [1]\na = ${c}\nb = ${a}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb, err := hocon.ParseString("a.y = 2\na.k.y = 2\nb.y = 2\nc.y = 2\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := cfg.WithFallback(fb)
+	for path, want := range map[string]bool{"a.y": false, "a.k.y": false, "a.k.x": true, "b.y": true, "c.y": true} {
+		if got := merged.Has(path); got != want {
+			t.Errorf("Has(%s) = %v, want %v", path, got, want)
+		}
+	}
+}
+
 // allocated is how many MB f allocates in all.
 func allocated(f func()) uint64 {
 	var before, after runtime.MemStats
