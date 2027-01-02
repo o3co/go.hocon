@@ -86,6 +86,7 @@ type activeKey struct {
 type resolver struct {
 	root  Object
 	opts  Options
+	env   *environment
 	memo  *memo
 	subs  *substitutes
 	rests *suffixes
@@ -124,6 +125,7 @@ func newResolver(root Object, opts Options) *resolver {
 	r := &resolver{
 		root:        root,
 		opts:        opts,
+		env:         newEnvironment(opts.LookupEnv),
 		memo:        newMemo(),
 		rests:       newSuffixes(),
 		interned:    map[string]*Stack{},
@@ -1030,7 +1032,7 @@ func (r *resolver) lookup(s *Subst, view *View, restrict *Rest, mark *int) (Val,
 	}
 	*mark = r.memo.mark()
 	if slot == nil {
-		if env := fromEnv(r.opts.LookupEnv, s); env != nil { // step 3
+		if env := r.env.value(s); env != nil { // step 3
 			return env, nil
 		}
 		if empty != nil {

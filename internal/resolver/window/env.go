@@ -13,41 +13,58 @@ import (
 	"strings"
 )
 
-// fromEnv is the environment lookup of §7.2 step 3 (E17): what lookup holds
-// for s, the full dotted path first, then the path as written in an included
-// file. nil when it holds nothing, or when lookup is nil (the environment is
-// not consulted).
-func fromEnv(lookup func(string) (string, bool), s *Subst) Val {
-	if lookup == nil {
+// environment is the environment as one resolve reads it.
+type environment struct {
+	lookup func(string) (string, bool) // nil: it is not consulted
+	// lists holds the list of each NAME read as ${NAME[]}, or nil: made once,
+	// as many places may hold it.
+	lists map[string]*Lst
+}
+
+func newEnvironment(lookup func(string) (string, bool)) *environment {
+	return &environment{lookup: lookup, lists: map[string]*Lst{}}
+}
+
+// value is the environment lookup of §7.2 step 3 (E17): what the environment
+// holds for s, the full dotted path first, then the path as written in an
+// included file. nil when it holds nothing.
+func (e *environment) value(s *Subst) Val {
+	if e.lookup == nil {
 		return nil
 	}
 	names := []string{strings.Join(s.Path, ".")}
 	if s.PrefixLen > 0 {
 		names = append(names, strings.Join(s.Path[s.PrefixLen:], "."))
 	}
-	if s.ListSuffix {
-		// S13c: NAME_0, NAME_1, … as a list; the first name whose _0 is set
-		// wins entirely.
-		for _, base := range names {
-			if _, ok := lookup(base + "_0"); !ok {
-				continue
-			}
-			var items []Val
-			for i := 0; ; i++ {
-				v, ok := lookup(fmt.Sprintf("%s_%d", base, i))
-				if !ok {
-					break
-				}
-				items = append(items, NewScalar(v, ScalarString, true))
-			}
-			return NewLst(items, true)
-		}
-		return nil
-	}
 	for _, name := range names {
-		if v, ok := lookup(name); ok {
+		if s.ListSuffix {
+			if l := e.list(name); l != nil {
+				return l
+			}
+		} else if v, ok := e.lookup(name); ok {
 			return NewScalar(v, ScalarString, true)
 		}
 	}
 	return nil
+}
+
+// list is S13c: NAME_0, NAME_1, … as a list; nil when NAME_0 is not set.
+func (e *environment) list(name string) *Lst {
+	if l, ok := e.lists[name]; ok {
+		return l
+	}
+	var items []Val
+	for {
+		v, ok := e.lookup(fmt.Sprintf("%s_%d", name, len(items)))
+		if !ok {
+			break
+		}
+		items = append(items, NewScalar(v, ScalarString, true))
+	}
+	var l *Lst
+	if len(items) > 0 {
+		l = NewLst(items, true)
+	}
+	e.lists[name] = l
+	return l
 }

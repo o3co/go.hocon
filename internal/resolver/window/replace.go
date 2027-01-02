@@ -48,7 +48,7 @@ const (
 // is frozen.
 func Replace(document, source Object, lookupEnv func(string) (string, bool), mode ReplaceMode) Object {
 	r := &replacer{
-		source: source, lookupEnv: lookupEnv, mode: mode,
+		source: source, env: newEnvironment(lookupEnv), mode: mode,
 		limits: limits{document: document, written: []Object{document, source}},
 	}
 	out := r.object(document, nil, earlier{})
@@ -57,10 +57,10 @@ func Replace(document, source Object, lookupEnv func(string) (string, bool), mod
 }
 
 type replacer struct {
-	source    Object
-	lookupEnv func(string) (string, bool)
-	mode      ReplaceMode
-	limits    limits
+	source Object
+	env    *environment
+	mode   ReplaceMode
+	limits limits
 }
 
 // earlier is what is assigned to a field before the assignment the walk is
@@ -177,7 +177,7 @@ func (r *replacer) subst(s *Subst) Val {
 		v = r.find(s.Path[s.PrefixLen:])
 	}
 	if v == nil {
-		v = fromEnv(r.lookupEnv, s)
+		v = r.env.value(s)
 	}
 	if v != nil || s.Optional {
 		return v

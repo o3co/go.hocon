@@ -190,6 +190,22 @@ func TestValueSizeLimitSharesTheSource(t *testing.T) {
 	}
 }
 
+// The list of ${NAME[]} is made once: 3,000 references to 2,000 variables end
+// in the limit, not in 6 million copies.
+func TestValueSizeLimitSharesEnvironmentLists(t *testing.T) {
+	for i := 0; i < 2000; i++ {
+		t.Setenv(fmt.Sprintf("HOCON_SIZE_TEST_%d", i), "x")
+	}
+	var err error
+	mb := allocated(func() { _, err = hocon.ParseString(lines(3000, "f%d = ${HOCON_SIZE_TEST[]}\n")) })
+	if !errors.Is(err, hocon.ErrResolutionLimit) {
+		t.Errorf("err = %v, want ErrResolutionLimit", err)
+	}
+	if mb > 100 {
+		t.Errorf("%d MB allocated", mb)
+	}
+}
+
 // What AllowUnresolved keeps of a ResolveWith is written anew. A value there
 // that a later assignment hides is not put together: 100 MB of text and 40
 // million items here.
