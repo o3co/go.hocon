@@ -283,6 +283,29 @@ func TestLongConcatenationIsJoinedOnce(t *testing.T) {
 	}
 }
 
+// What AllowUnresolved keeps of a ResolveWith joins its lists in one array too:
+// 80 MB here, not one copy for each piece.
+func TestLongListConcatenationIsJoinedOnce(t *testing.T) {
+	const n = 200
+	receiver, err := hocon.ParseStringWithOptions("x = "+strings.Repeat("${t}", n)+"\ny = ${missing}\n", hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := hocon.ParseString("t = [1" + strings.Repeat(", 1", 9_999) + "]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb := allocated(func() {
+		_, err = receiver.ResolveWith(src, hocon.DefaultResolveOptions().WithAllowUnresolved(true))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mb > 1500 {
+		t.Errorf("%d MB allocated", mb)
+	}
+}
+
 // A value that keeps something unresolved is resolved again where it is read,
 // not shared: the x of c is {w = 3} alone.
 func TestKeptValueReadAgain(t *testing.T) {

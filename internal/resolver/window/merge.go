@@ -917,11 +917,7 @@ func join(builder []Val, right Val, lim *limits, line, col int) ([]Val, error) {
 		return builder, nil
 	}
 	if lLst && rLst { // rule 2
-		if atParse {
-			builder[len(builder)-1] = NewLst(concatVals(ll.Items, rl.Items), false)
-		} else {
-			builder[len(builder)-1] = joinLists(ll, rl)
-		}
+		builder[len(builder)-1] = joinLists(ll, rl, !atParse)
 		return builder, nil
 	}
 	// Rule 3: only unquoted whitespace after a list or an object is dropped.

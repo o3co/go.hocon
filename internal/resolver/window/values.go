@@ -149,22 +149,24 @@ func (l *Lst) ID() uint64 { return l.id }
 // share: each is a prefix of it.
 type grownItems struct{ items []Val }
 
-// joinLists is a resolve-time list join (§1.3 rule 2). `a += v` written N
+// joinLists is a list join (§1.3 rule 2), built when resolving. `a += v` written N
 // times joins each value to the list so far, and every list of the chain stays
 // in the memo, so copying the left list at each join would theoretically keep
 // O(N²) items. A left list that ends where its array ends is extended in that
 // array instead: O(N) items for the chain. Its own items are never changed.
-func joinLists(l, r *Lst) *Lst {
+func joinLists(l, r *Lst, built bool) *Lst {
 	g := l.grown
 	if g == nil || len(g.items) != len(l.Items) {
 		g = &grownItems{items: append(make([]Val, 0, len(l.Items)+len(r.Items)), l.Items...)}
 	}
 	g.items = append(g.items, r.Items...)
-	out := NewLst(g.items[:len(g.items):len(g.items)], true)
+	out := NewLst(g.items[:len(g.items):len(g.items)], built)
 	out.grown = g
-	// Resolved exactly when both are; asked here, where both answers are
-	// kept, instead of walking the joined items.
-	out.res.set(triOf(IsResolved(l) && IsResolved(r)))
+	if built {
+		// Resolved exactly when both are; asked here, where both answers are
+		// kept, instead of walking the joined items.
+		out.res.set(triOf(IsResolved(l) && IsResolved(r)))
+	}
 	return out
 }
 
