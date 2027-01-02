@@ -39,6 +39,9 @@ type Options struct {
 	AllowUnresolved bool
 	// OriginDescription prefixes error messages.
 	OriginDescription string
+	// Written is what the caller wrote, when that is not the root: for
+	// ResolveWith, the receiver before Replace, and the source (§10.4).
+	Written []Object
 }
 
 // reEntry is §6.2: a re-entry, on its way out through the cycle's active
@@ -103,7 +106,15 @@ type resolver struct {
 // Resolve resolves root (§3.1). Under AllowUnresolved the result may hold
 // Unresolved values.
 func Resolve(root Object, opts Options) (Object, error) {
-	return newResolver(root, opts).resolveObj(root, RootView, nil)
+	r := newResolver(root, opts)
+	out, err := r.resolveObj(root, RootView, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.limits.finished(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func newResolver(root Object, opts Options) *resolver {
@@ -116,7 +127,7 @@ func newResolver(root Object, opts Options) *resolver {
 		interned:    map[string]*Stack{},
 		substituted: map[[2]uint64]*Substituted{},
 		active:      map[activeKey]bool{},
-		limits:      limits{document: root},
+		limits:      limits{document: root, written: opts.Written},
 	}
 }
 
@@ -298,8 +309,16 @@ func (r *resolver) walk(slot *Slot, view *View, restrict *Rest) (Val, error) {
 	case len(merged) == 1:
 		result = merged[0]
 	case restrict != nil:
+		if kept { // else only not resolved yet
+			if err := r.limits.keptStack(slot.Path, len(merged)); err != nil {
+				return nil, err
+			}
+		}
 		result = NewPartial(merged)
 	default:
+		if err := r.limits.keptStack(slot.Path, len(merged)); err != nil {
+			return nil, err
+		}
 		// Unrestricted, entries stay apart only when one is unresolved
 		// (allowUnresolved): the stack stays unresolved, with every entry it
 		// kept.
@@ -585,7 +604,10 @@ func (r *resolver) resolveConcat(c *Concat, view *View) (Val, error) {
 	if len(pieces) > 0 {
 		if kept {
 			// Kept, not joined; the joins Lightbend still makes are checked,
-			// left to right.
+			// left to right, and counted before that.
+			if err := r.limits.kept(c, pieces); err != nil {
+				return nil, err
+			}
 			if err := r.checkKeptJoins(pieces, c); err != nil {
 				return nil, err
 			}

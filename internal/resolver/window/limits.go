@@ -26,27 +26,46 @@ import "fmt"
 // never limited. Past a limit the resolve fails (KindLimit); no optional
 // substitution catches that, and no partial result is returned.
 //
-// The resolver reports what happens (lookup, found, join, broke, left); what
-// is counted, and when, is decided here. Nesting depth is not a §10.3 limit
-// (guard.go).
+// The size of a value (§10.4), with or without a cycle break. Substitutions
+// may add at most sizeAllowance weight units to what the document itself
+// weighs. That is checked on the result, whose shared parts are written out
+// once per place, and, with V² / 8 more, on the sum of what concatenations and
+// kept merge stacks build on the way. Past either the resolve fails the same
+// way.
+//
+// The resolver reports what happens (lookup, found, join, kept, keptStack,
+// broke, left, finished); what is counted, and when, is decided here. Nesting
+// depth is not one of these limits (guard.go).
 
 const (
 	lookupLimit    = 100_000 // L
 	weightPerValue = 10_000  // B per document value
+
+	sizeAllowance = 5_000_000 // W, what substitutions may add (§10.4)
 )
 
 // limits are the counts of one resolve, summed over its regions.
 type limits struct {
 	// document is the root whose values V counts.
 	document Object
-	armed    bool
-	lookups  int
-	weight   int64
+	// written is what the caller wrote, when that is not document: for
+	// ResolveWith, the receiver before its substitutions are replaced, and the
+	// source (§10.4).
+	written []Object
+	armed   bool
+	lookups int
+	weight  int64
 	// budget is B, counted when it is first needed: the document does not
 	// change while it is resolved.
 	budget  int64
 	weigher Weigher
+	built   int64      // what concatenations and kept stacks built (§10.4)
+	sizes   *sizeLimit // counted when first needed
 }
+
+// sizeLimit is what the result may weigh, D + W, and what may be built on the
+// way, D + W + V² / 8.
+type sizeLimit struct{ result, built int64 }
 
 // broke: a cycle break, which opens a region. The caller leaves out a self
 // re-entry (`x = ${?x}`), which abandons no other substitution's work.
@@ -85,27 +104,86 @@ func (l *limits) found(s *Subst, v Val) error {
 // text, a list itself and its items, an object 1; a whitespace piece the join
 // drops (§1.3 rule 3) weighs nothing.
 func (l *limits) join(c *Concat, pieces []Val) error {
-	if !l.armed {
+	n := joinWeight(pieces)
+	if l.armed {
+		if err := l.charge(n, c.FPath, c.Line, c.Col); err != nil {
+			return err
+		}
+	}
+	if len(pieces) < 2 {
 		return nil
 	}
+	return l.build(n, c.FPath, c.Line, c.Col)
+}
+
+// kept: c is kept with pieces (§8.2).
+func (l *limits) kept(c *Concat, pieces []Val) error {
+	return l.build(1+joinWeight(pieces), c.FPath, c.Line, c.Col)
+}
+
+// keptStack: the walk of the field at returns a merge stack it keeps (§8.2).
+func (l *limits) keptStack(at Path, entries int) error {
+	return l.build(1+int64(entries), at, 0, 0)
+}
+
+// finished: the resolve is done, and result is not written out yet.
+func (l *limits) finished(result Object) error {
+	size := (&Weigher{keys: true}).Weight(result)
+	if size <= sizeAllowance || size <= l.size().result {
+		return nil
+	}
+	return sizeError(fmt.Sprintf("more than %d weight units", l.size().result), nil, 0, 0)
+}
+
+func (l *limits) build(n int64, at Path, line, col int) error {
+	l.built += n
+	if l.built <= sizeAllowance || l.built <= l.size().built {
+		return nil
+	}
+	return sizeError(fmt.Sprintf("more than %d weight units built", l.size().built), at, line, col)
+}
+
+// size is only asked for past sizeAllowance, so an ordinary document is never
+// measured.
+func (l *limits) size() sizeLimit {
+	if l.sizes == nil {
+		written := l.written
+		if written == nil {
+			written = []Object{l.document}
+		}
+		var d, v int64
+		for _, o := range written {
+			d += documentSize(o)
+			v += documentValues(o)
+		}
+		l.sizes = &sizeLimit{result: sizeAllowance + d, built: sizeAllowance + d + v*v/8}
+	}
+	return *l.sizes
+}
+
+// joinWeight is what joining pieces builds: a scalar weighs its text, a list
+// itself and its items, anything else 1. Whitespace that the join drops, after
+// a list or an object (§1.3 rule 3), weighs nothing.
+func joinWeight(pieces []Val) int64 {
 	var n int64
 	dropsSpace := false // the piece before is a list or an object
 	for _, p := range pieces {
 		if dropsSpace && isWhitespaceString(p) {
 			continue
 		}
-		dropsSpace = true
+		dropsSpace = false
 		switch x := p.(type) {
-		case *Scalar:
-			n += scalarWeight(x)
-			dropsSpace = false
 		case *Lst:
 			n += 1 + int64(len(x.Items))
-		default:
+			dropsSpace = true
+		case Object:
 			n++
+			dropsSpace = true
+		default:
+			n += ownWeight(p)
 		}
 	}
-	return l.charge(n, c.FPath, c.Line, c.Col)
+	return n
 }
 
 func (l *limits) charge(n int64, at Path, line, col int) error {
@@ -124,11 +202,26 @@ func limitError(what string, at Path, line, col int) *Error {
 		Message: "resolution limit exceeded after a cycle break: " + what}
 }
 
+func sizeError(what string, at Path, line, col int) *Error {
+	return &Error{Kind: KindLimit, Path: pathText(at), Line: line, Col: col,
+		Message: "resolved value too large: " + what}
+}
+
 // documentValues is V for one root: every scalar, substitution, list and
 // object of the tree a resolve starts from, once per place. An object adds
 // every entry of every field; a concatenation counts only its pieces; keys
 // count nothing.
 func documentValues(root Object) int64 {
+	return countDocument(root, func(Val) int64 { return 1 }, func(string) int64 { return 0 })
+}
+
+// documentSize is D for one root (§10.4): the same count, each value with its
+// own weight and each key with its text.
+func documentSize(root Object) int64 {
+	return countDocument(root, ownWeight, textWeight)
+}
+
+func countDocument(root Object, value func(Val) int64, key func(string) int64) int64 {
 	var n int64
 	todo := []Val{root}
 	for len(todo) > 0 {
@@ -142,10 +235,11 @@ func documentValues(root Object) int64 {
 			todo = append(todo, x.Items...)
 		case Object:
 			for _, k := range x.FieldKeys() {
+				n += key(k)
 				todo = append(todo, x.GetField(k).Stack.E()...)
 			}
 		}
-		n++
+		n += value(v)
 	}
 	return n
 }
@@ -155,7 +249,10 @@ func documentValues(root Object) int64 {
 // splice, so the written-out form can theoretically be exponential in the
 // values, and weighing it is linear in them. A weight stops at maxWeight,
 // which is above any budget.
-type Weigher struct{ memo map[uint64]int64 }
+type Weigher struct {
+	memo map[uint64]int64
+	keys bool // each key adds its text too: the size of §10.4
+}
 
 const maxWeight = 1 << 61
 
@@ -166,7 +263,16 @@ func AddWeight(a, b int64) int64 { return min(a+b, maxWeight) }
 // scalarWeight is 1, plus 1 per 16 bytes of the text. A Go string is the
 // UTF-8 of the decoded text; it cannot hold an unpaired surrogate (the lexer
 // rejects one).
-func scalarWeight(s *Scalar) int64 { return 1 + int64(len(s.Raw)/16) }
+func scalarWeight(s *Scalar) int64 { return 1 + textWeight(s.Raw) }
+
+func textWeight(text string) int64 { return int64(len(text) / 16) }
+
+func ownWeight(v Val) int64 {
+	if s, ok := v.(*Scalar); ok {
+		return scalarWeight(s)
+	}
+	return 1
+}
 
 // Weight is the written-out weight of v: a scalar's own weight, a list 1 + its
 // items, an object 1 + every entry of every field (a field that keeps several
@@ -185,11 +291,15 @@ func (w *Weigher) Weight(v Val) int64 {
 	if n, ok := w.memo[v.ID()]; ok {
 		return n
 	}
+	n := int64(1)
 	switch x := v.(type) {
 	case *Lst:
 		parts = x.Items
 	case Object:
 		for _, k := range x.FieldKeys() {
+			if w.keys {
+				n += textWeight(k)
+			}
 			parts = append(parts, x.GetField(k).Stack.E()...)
 		}
 	case *Concat:
@@ -202,7 +312,7 @@ func (w *Weigher) Weight(v Val) int64 {
 	case *Partial:
 		parts = x.Stack
 	}
-	n := AddWeight(1, w.Sum(parts))
+	n = AddWeight(n, w.Sum(parts))
 	if w.memo == nil {
 		w.memo = map[uint64]int64{}
 	}

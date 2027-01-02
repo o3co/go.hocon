@@ -112,9 +112,9 @@ func panicConfig(path, msg string) {
 var ErrNotResolved = errors.New("config: value is not resolved (call Resolve() first)")
 
 // ErrResolutionLimit is the Cause of the *ResolveError a resolve fails with
-// when the work after a cycle break passes a limit (xx.hocon
-// docs/resolution-model.md §10.3): a dense web of optional cycles, or a ring
-// of references that doubles its value on each lap. Detect it with
-// errors.Is(err, hocon.ErrResolutionLimit). A config without a cycle of
-// optional substitutions never meets it.
+// when it passes a limit of xx.hocon docs/resolution-model.md: too much work
+// after a cycle break (§10.3), such as a dense web of optional cycles, or a
+// value too large (§10.4), where substitutions add more than 5,000,000 units to
+// the document's own size (each value is one unit, and a string or a key adds
+// one per 16 bytes). Detect it with errors.Is(err, hocon.ErrResolutionLimit).
 var ErrResolutionLimit = errors.New("config: resolution limit exceeded")
