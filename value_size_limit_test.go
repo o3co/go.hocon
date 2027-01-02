@@ -81,7 +81,6 @@ func TestValueSizeLimit(t *testing.T) {
 		// Objects merge without being copied; their fields are put together when they are read.
 		{"read through 60 double references", "r = ${a60.x}\ny = 1\n" + strings.Repeat(doubling("{ x = ${y} }", "P", 60), 2), false, false},
 		{"list kept in an object merged 60 times", doubling("{ x = [${missing}] }", "PP", 60), false, true},
-		{"objects merged at every level", strings.Repeat(doubling("{ x = 1 }", "{ x = P, y = P }", 60), 2), false, false},
 		{"kept stacks under a reader", "z = ${?a60.x.y}\n" + strings.Repeat(doubling("${missing}", "P", 60), 2), false, true},
 		// V² / 8 makes room for a value appended to line by line.
 		{"4,000 appends", lines(4000, "a += %d\n"), true, false},
@@ -192,15 +191,17 @@ func TestValueSizeLimitSharesTheSource(t *testing.T) {
 
 // The size of the result is checked before all of it is put together: 1,000
 // fields that each add a key to an object of 50,000 end in the limit after
-// about 100 of them.
+// about 100 of them. Nothing more is put together once a merged field is past
+// the limit: objects merged at every level would go on to 2^60 fields.
 func TestValueSizeLimitStopsEarly(t *testing.T) {
 	template := "t = {" + lines(50_000, "k%d = 1\n") + "}\n"
-	for _, fields := range []string{
-		lines(1000, "f%d = ${t} { extra = 1 }\n"),
-		lines(1000, "f%[1]d = ${t}\nf%[1]d = { extra = 1 }\n"),
+	for _, src := range []string{
+		template + lines(1000, "f%d = ${t} { extra = 1 }\n"),
+		template + lines(1000, "f%[1]d = ${t}\nf%[1]d = { extra = 1 }\n"),
+		strings.Repeat(doubling("{ x = 1 }", "{ x = P, y = P }", 60), 2),
 	} {
 		var err error
-		mb := allocated(func() { _, err = hocon.ParseString(template + fields) })
+		mb := allocated(func() { _, err = hocon.ParseString(src) })
 		if !errors.Is(err, hocon.ErrResolutionLimit) {
 			t.Errorf("err = %v, want ErrResolutionLimit", err)
 		}

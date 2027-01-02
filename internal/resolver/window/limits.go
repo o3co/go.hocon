@@ -163,16 +163,20 @@ func (l *limits) mergedField(entries int) {
 }
 
 // room: the entries of two objects' stacks are about to be put together in such
-// a field. When they may not, the resolve fails. Two single entries are not
-// checked, as they may merge into one.
+// a field. When they may not, the resolve fails, and nothing more is put
+// together. Two single entries are not checked, as they may merge into one.
 func (l *limits) room(upper, lower int) bool {
-	if l == nil || upper == 1 && lower == 1 {
+	if l == nil {
+		return true
+	}
+	if l.over != nil {
+		return false
+	}
+	if upper == 1 && lower == 1 {
 		return true
 	}
 	if err := l.fits(fieldWeight+int64(upper)+int64(lower), nil, 0, 0); err != nil {
-		if l.over == nil {
-			l.over = err.(*Error)
-		}
+		l.over = err.(*Error)
 		return false
 	}
 	return true
