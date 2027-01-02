@@ -61,13 +61,18 @@ func (x *Substituted) GetField(k string) *Slot {
 		// cache (py.hocon#88).
 		return nil
 	}
+	own := f
 	top := f.Stack.Top()
 	if to, isObj := top.(Object); f.Stack.Len() == 1 && isObj {
 		// A child object goes through the same rule (flags cleared, or
 		// deferred below it), unless it is unresolved and clean.
 		if _, already := to.(*Substituted); !already {
 			if to.IsResolved() || CarriesStack(f.Stack.E()) {
-				inner := newSubstituted(to, x.Subst, joinPath(x.Path, k))
+				var path Path // only a reference needs it, and a resolved object gets none
+				if !to.IsResolved() {
+					path = joinPath(x.Path, k)
+				}
+				inner := newSubstituted(to, x.Subst, path)
 				f = NewSlot(k, NewStack(inner), f.Path, f.Synth, f.Origin)
 			}
 		}
@@ -84,7 +89,9 @@ func (x *Substituted) GetField(k string) *Slot {
 		ref := NewSubst(joinPath(x.Path, k), s.Optional, s.PrefixLen, false, s.Line, s.Col, root)
 		f = NewSlot(k, NewStack(ref), f.Path, true, nil)
 	}
-	x.cache[k] = f
+	if f != own { // the base answers again for a field that is its own
+		x.cache[k] = f
+	}
 	return f
 }
 

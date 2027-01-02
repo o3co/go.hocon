@@ -11,6 +11,7 @@ package hocon_test
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -74,6 +75,13 @@ func TestValueSizeLimit(t *testing.T) {
 		{"one text joined in 40 fields", text20 + lines(40, "b%d = ${a20}x\n"), false, false},
 		{"one field rebuilt 40 times", text20 + "b = x\nb = ${a20}x${b}\n" + strings.Repeat("b = ${b}x\n", 40), false, false},
 		{"kept concatenation of 40 texts", text20 + "b = " + strings.Repeat("${a20}", 40) + "${missing}\n", false, true},
+		// What grows part by part stops before a part takes it past the limit.
+		{"one field assigned a kept stack 400 times", keptStacks(18) + strings.Repeat("b = ${s18}\n", 400), false, true},
+		{"one field of 400 kept concatenations", doubling("x${missing}", "PP", 18) + "b = " + strings.Repeat("${a18}", 400) + "\n", false, true},
+		// Objects merge without being copied; their fields are put together when they are read.
+		{"read through 60 double references", "r = ${a60.x}\ny = 1\n" + strings.Repeat(doubling("{ x = ${y} }", "P", 60), 2), false, false},
+		{"list kept in an object merged 60 times", doubling("{ x = [${missing}] }", "PP", 60), false, true},
+		{"objects merged at every level", strings.Repeat(doubling("{ x = 1 }", "{ x = P, y = P }", 60), 2), false, false},
 		{"kept stacks under a reader", "z = ${?a60.x.y}\n" + strings.Repeat(doubling("${missing}", "P", 60), 2), false, true},
 		// V² / 8 makes room for a value appended to line by line.
 		{"4,000 appends", lines(4000, "a += %d\n"), true, false},
@@ -152,6 +160,35 @@ func TestValueSizeLimitOfResolveWith(t *testing.T) {
 		_, err = receiver.ResolveWith(source, hocon.DefaultResolveOptions())
 		if loads && err != nil || !loads && !errors.Is(err, hocon.ErrResolutionLimit) {
 			t.Errorf("u of weight %d: err = %v, want it to load: %v", w, err, loads)
+		}
+	}
+}
+
+// ResolveWith puts one value of the source in many places. It is resolved
+// once, so 3,000 references to 50,000 values end in the limit, not in 150
+// million copies.
+func TestValueSizeLimitSharesTheSource(t *testing.T) {
+	for _, source := range []string{
+		"l = [1" + strings.Repeat(", 1", 49_999) + "]\n",
+		"l = {" + lines(50_000, "k%d = 1\n") + "}\n",
+	} {
+		receiver, err := hocon.ParseStringWithOptions(lines(3000, "f%d = ${l}\n"), hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		src, err := hocon.ParseString(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err = receiver.ResolveWith(src, hocon.DefaultResolveOptions())
+		runtime.ReadMemStats(&after)
+		if !errors.Is(err, hocon.ErrResolutionLimit) {
+			t.Errorf("err = %v, want ErrResolutionLimit", err)
+		}
+		if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 500 {
+			t.Errorf("%d MB allocated", mb)
 		}
 	}
 }

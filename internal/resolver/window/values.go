@@ -156,7 +156,7 @@ type grownItems struct{ items []Val }
 func joinLists(l, r *Lst) *Lst {
 	g := l.grown
 	if g == nil || len(g.items) != len(l.Items) {
-		g = &grownItems{items: append(make([]Val, 0, 2*(len(l.Items)+len(r.Items))), l.Items...)}
+		g = &grownItems{items: append(make([]Val, 0, len(l.Items)+len(r.Items)), l.Items...)}
 	}
 	g.items = append(g.items, r.Items...)
 	out := NewLst(g.items[:len(g.items):len(g.items)], true)
@@ -894,6 +894,18 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 	todo := append([]Val(nil), start...)
 	var seen []*Obj
 	var lists []*Lst
+	// A container that holds others may stand in many places: walked once.
+	met := map[uint64]bool{}
+	again := func(id uint64, kids []Val) bool {
+		if !slices.ContainsFunc(kids, func(v Val) bool { _, ok := v.(*Scalar); return !ok }) {
+			return false
+		}
+		if met[id] {
+			return true
+		}
+		met[id] = true
+		return false
+	}
 	verdict := func(ok bool) bool {
 		if !ok {
 			if owner != nil {
@@ -927,6 +939,9 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 			case no:
 				return verdict(false)
 			}
+			if again(x.id, x.Items) {
+				continue
+			}
 			lists = append(lists, x)
 			todo = append(todo, x.Items...)
 			continue
@@ -937,14 +952,19 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 				}
 				continue
 			}
-			seen = append(seen, x)
+			kids := make([]Val, 0, len(x.fields.Keys))
 			for _, k := range x.fields.Keys {
 				s := x.fields.M[k]
 				if s.Stack.Len() != 1 {
 					return verdict(false)
 				}
-				todo = append(todo, s.Stack.Top())
+				kids = append(kids, s.Stack.Top())
 			}
+			if again(x.id, kids) {
+				continue
+			}
+			seen = append(seen, x)
+			todo = append(todo, kids...)
 			continue
 		case Object:
 			if !x.IsResolved() {

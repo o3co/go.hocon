@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `*ResolveError` ("resolved value too large") for which `errors.Is(err,
   hocon.ErrResolutionLimit)` holds. An ordinary config stays far below the
   limit, and what the document and its includes write out themselves does not
-  count. If a config is affected, write the repeated value out, or load its
+  count. What is put together on the way is limited too, such as the merges of
+  objects that references copied. If a config is affected, write the repeated value out, or load its
   parts as separate configs.
 
 ## [1.15.0] - 2027-01-01

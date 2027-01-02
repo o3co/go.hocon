@@ -214,7 +214,7 @@ func joinedNow(pieces []Val, c *Concat, path Path) Val {
 	if o := joinObjects(pieces, path); o != nil {
 		return o
 	}
-	joined, err := consolidate(pieces, true, c.Line, c.Col)
+	joined, err := consolidate(pieces, nil, c.Line, c.Col)
 	if err != nil || len(joined) != 1 {
 		return nil
 	}

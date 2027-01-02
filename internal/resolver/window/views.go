@@ -119,7 +119,7 @@ type Below struct {
 	id    uint64
 	st    *Stack
 	start int
-	fold  func([]Val) []Val
+	lim   *limits
 	value *substitute
 	owned map[uint64]bool
 }
@@ -149,7 +149,7 @@ func (b *Below) Value() *substitute {
 		case len(rest) == 1:
 			b.value = &substitute{st: NewStack(rest[0])}
 		default:
-			b.value = &substitute{st: NewStack(b.fold(rest)...)}
+			b.value = &substitute{st: NewStack(foldEntries(rest, b.lim)...)}
 		}
 	}
 	return b.value
@@ -283,19 +283,19 @@ func (v *View) below(path Path, strict bool) string {
 // substitutes hands out one Below per (stack, start) (§4.2: the same (st, i)
 // always gives the same substitute instance).
 type substitutes struct {
-	fold  func([]Val) []Val
+	lim   *limits
 	cache map[[2]uint64]*Below
 }
 
-func newSubstitutes(fold func([]Val) []Val) *substitutes {
-	return &substitutes{fold: fold, cache: map[[2]uint64]*Below{}}
+func newSubstitutes(lim *limits) *substitutes {
+	return &substitutes{lim: lim, cache: map[[2]uint64]*Below{}}
 }
 
 func (x *substitutes) get(st *Stack, start int) *Below {
 	k := [2]uint64{st.id, uint64(start)}
 	b := x.cache[k]
 	if b == nil {
-		b = &Below{id: nextID(), st: st, start: start, fold: x.fold}
+		b = &Below{id: nextID(), st: st, start: start, lim: x.lim}
 		x.cache[k] = b
 	}
 	return b
