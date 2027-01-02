@@ -94,7 +94,12 @@ func flagged(t Object) Object {
 		cp.chain = ov.chain // the same fields, the per-join merges (F6)
 		return cp
 	}
-	return NewObj(t.Fields(), true, t.frozen())
+	if o, ok := t.(*Obj); ok {
+		cp := NewObj(o.fields, true, o.frz)
+		cp.final = o.final
+		return cp
+	}
+	return newFlagged(t)
 }
 
 // foldInto is fallback(st, nxt) for a private slice st (§10.2): F3 / F4

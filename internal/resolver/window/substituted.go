@@ -130,7 +130,7 @@ func (x *Substituted) Inert() bool                      { return objectInert(x) 
 
 func (x *Substituted) finished() bool { return x.Base.finished() }
 
-// inner is what o is a wrapper of (Substituted, Copied), or o. It has the same
+// inner is what o is a wrapper of (Substituted, Copied, Flagged), or o. It has the same
 // keys in the same order, and the same values once o is resolved, so it is asked
 // for what does not go by slots. Kept on each wrapper: a chain of references
 // wraps an object once per link.
@@ -140,6 +140,22 @@ func inner(o Object) Object {
 		return x.Inner
 	case *Copied:
 		return x.Inner
+	case *Flagged:
+		return x.Inner
 	}
 	return o
+}
+
+// clears: o is, or is a wrapper of, a §5.5 result, so no object reached
+// through its fields has its flag.
+func clears(o Object) bool {
+	switch x := o.(type) {
+	case *Substituted:
+		return true
+	case *Copied:
+		return x.Clear
+	case *Flagged:
+		return x.Clear
+	}
+	return false
 }

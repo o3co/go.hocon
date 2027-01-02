@@ -381,6 +381,18 @@ func (c *converter) val(v window.Val, clear bool) Val {
 	return out
 }
 
+// flagged is the converted object v with flag, and the same fields. A wrapper has
+// a flag of its own (F6), whatever that of the object under it is.
+func (c *converter) flagged(v Val, flag bool) Val {
+	o := v.(*ObjectVal)
+	if o.flag == flag {
+		return o
+	}
+	cp := *o
+	cp.flag = flag
+	return &cp
+}
+
 func (c *converter) convert(v window.Val, clear bool) Val {
 	switch t := v.(type) {
 	case *window.Scalar:
@@ -396,7 +408,10 @@ func (c *converter) convert(v window.Val, clear bool) Val {
 			return c.val(sub.Inner, true)
 		}
 		if cp, ok := t.(*window.Copied); ok {
-			return c.val(cp.Inner, clear || cp.Clear)
+			return c.flagged(c.val(cp.Inner, clear || cp.Clear), t.Flag() && !clear)
+		}
+		if f, ok := t.(*window.Flagged); ok {
+			return c.flagged(c.val(f.Inner, clear || f.Clear), !clear)
 		}
 		out := newObjectVal()
 		out.flag = t.Flag() && !clear

@@ -33,8 +33,7 @@ func newCopied(base Object, view *View, m *memo) *Copied {
 	if c, ok := base.(*Copied); ok {
 		base = c.base
 	}
-	_, clear := base.(*Substituted)
-	return &Copied{id: nextID(), base: base, Inner: inner(base), Clear: clear, view: view, memo: m,
+	return &Copied{id: nextID(), base: base, Inner: inner(base), Clear: clears(base), view: view, memo: m,
 		inert: yes, // it holds nothing but scalars, resolved lists and such objects
 		lazy:  base.lazyDepth() + 1}
 }
