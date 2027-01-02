@@ -223,18 +223,32 @@ func TestValueSizeLimitStopsEarly(t *testing.T) {
 }
 
 // The list of ${NAME[]} is made once: 3,000 references to 2,000 variables end
-// in the limit, not in 6 million copies.
+// in the limit, not in 6 million copies, also when ResolveWith puts it there.
 func TestValueSizeLimitSharesEnvironmentLists(t *testing.T) {
 	for i := 0; i < 2000; i++ {
 		t.Setenv(fmt.Sprintf("HOCON_SIZE_TEST_%d", i), "x")
 	}
-	var err error
-	mb := allocated(func() { _, err = hocon.ParseString(lines(3000, "f%d = ${HOCON_SIZE_TEST[]}\n")) })
-	if !errors.Is(err, hocon.ErrResolutionLimit) {
-		t.Errorf("err = %v, want ErrResolutionLimit", err)
+	src := lines(3000, "f%d = ${HOCON_SIZE_TEST[]}\n")
+	receiver, err := hocon.ParseStringWithOptions(src, hocon.DefaultParseOptions().WithResolveSubstitutions(false))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if mb > 100 {
-		t.Errorf("%d MB allocated", mb)
+	empty, err := hocon.ParseString("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, resolve := range map[string]func() error{
+		"ParseString": func() error { _, err := hocon.ParseString(src); return err },
+		"ResolveWith": func() error { _, err := receiver.ResolveWith(empty, hocon.DefaultResolveOptions()); return err },
+	} {
+		var err error
+		mb := allocated(func() { err = resolve() })
+		if !errors.Is(err, hocon.ErrResolutionLimit) {
+			t.Errorf("%s: err = %v, want ErrResolutionLimit", name, err)
+		}
+		if mb > 50 {
+			t.Errorf("%s: %d MB allocated", name, mb)
+		}
 	}
 }
 

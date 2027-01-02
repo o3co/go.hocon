@@ -64,6 +64,7 @@ func (e *environment) list(name string) *Lst {
 	var l *Lst
 	if len(items) > 0 {
 		l = NewLst(items, true)
+		l.final = true // only scalars
 	}
 	e.lists[name] = l
 	return l
