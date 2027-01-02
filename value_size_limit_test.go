@@ -24,6 +24,15 @@ import (
 
 const sizeError = "resolved value too large"
 
+// skipWithCoverage skips a test that builds up to the limit many times. Counting
+// each statement makes it ten times as slow, and a run without coverage has it.
+func skipWithCoverage(t *testing.T) {
+	t.Helper()
+	if testing.CoverMode() != "" {
+		t.Skip("too slow with coverage")
+	}
+}
+
 // lines is n lines, format filled with each line's number.
 func lines(n int, format string) string {
 	var b strings.Builder
@@ -52,6 +61,7 @@ func pastSize(extra int) string {
 }
 
 func TestValueSizeLimit(t *testing.T) {
+	skipWithCoverage(t)
 	x16 := strings.Repeat("x", 16)
 	wide := "[1" + strings.Repeat(", 1", 1999) + "]"
 	longKey := "{ " + strings.Repeat("k", 100_000) + " = 1 }"
@@ -194,6 +204,7 @@ func TestValueSizeLimitSharesTheSource(t *testing.T) {
 // about 100 of them. Nothing more is put together once a merged field is past
 // the limit: objects merged at every level would go on to 2^60 fields.
 func TestValueSizeLimitStopsEarly(t *testing.T) {
+	skipWithCoverage(t)
 	template := "t = {" + lines(50_000, "k%d = 1\n") + "}\n"
 	for _, src := range []string{
 		template + lines(1000, "f%d = ${t} { extra = 1 }\n"),
