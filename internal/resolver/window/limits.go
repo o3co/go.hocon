@@ -162,13 +162,14 @@ func (l *limits) mergedField(entries int) {
 	}
 }
 
-// room: such a field is about to have entries. When it may not, the resolve
-// fails.
-func (l *limits) room(entries int) bool {
-	if l == nil {
+// room: the entries of two objects' stacks are about to be put together in such
+// a field. When they may not, the resolve fails. Two single entries are not
+// checked, as they may merge into one.
+func (l *limits) room(upper, lower int) bool {
+	if l == nil || upper == 1 && lower == 1 {
 		return true
 	}
-	if err := l.fits(fieldWeight+int64(entries), nil, 0, 0); err != nil {
+	if err := l.fits(fieldWeight+int64(upper)+int64(lower), nil, 0, 0); err != nil {
 		if l.over == nil {
 			l.over = err.(*Error)
 		}
@@ -187,11 +188,14 @@ func (l *limits) past() error {
 
 // finished: the resolve is done, and result is not written out yet.
 func (l *limits) finished(result Object) error {
-	size := (&Weigher{keys: true}).Weight(result)
-	if err := l.past(); err != nil { // weighing folds what was not read yet
+	// Weighing folds the lazy merges nothing has read yet, so it stops at the
+	// limit: 3,000 fields that each add a key to an object of 50,000 would put
+	// 150 million together.
+	over := exceeds(result, sizeAllowance) && exceeds(result, l.size().result)
+	if err := l.past(); err != nil {
 		return err
 	}
-	if size <= sizeAllowance || size <= l.size().result {
+	if !over {
 		return nil
 	}
 	return sizeError(fmt.Sprintf("more than %d weight units", l.size().result), nil, 0, 0)
@@ -320,7 +324,26 @@ func countDocument(root Object, value func(Val) int64, key func(string) int64) i
 type Weigher struct {
 	memo map[uint64]int64
 	keys bool // each key adds its text too: the size of §10.4
+	// limit, when not 0, ends the weighing once sum is past it. sum is what has
+	// been weighed so far, a value that is met again included.
+	limit, sum int64
 }
+
+// exceeds: the size of v (§10.4) is more than limit.
+func exceeds(v Val, limit int64) bool {
+	w := Weigher{keys: true, limit: limit}
+	w.Weight(v)
+	return w.sum > limit
+}
+
+// count adds n to what has been weighed, and returns it.
+func (w *Weigher) count(n int64) int64 {
+	w.sum = AddWeight(w.sum, n)
+	return n
+}
+
+// done: the weight so far is past the limit, and what is left does not matter.
+func (w *Weigher) done() bool { return w.limit > 0 && w.sum > w.limit }
 
 const maxWeight = 1 << 61
 
@@ -351,21 +374,24 @@ func ownWeight(v Val) int64 {
 func (w *Weigher) Weight(v Val) int64 {
 	switch x := v.(type) {
 	case *Scalar:
-		return scalarWeight(x)
+		return w.count(scalarWeight(x))
 	case *Substituted:
 		return w.Weight(x.Base)
 	}
 	if n, ok := w.memo[v.ID()]; ok {
-		return n
+		return w.count(n)
 	}
-	n := int64(1)
+	n := w.count(1)
 	switch x := v.(type) {
 	case *Lst:
 		n = AddWeight(n, w.Sum(x.Items))
 	case Object:
 		for _, k := range x.FieldKeys() {
+			if w.done() {
+				break
+			}
 			if w.keys {
-				n += textWeight(k)
+				n += w.count(textWeight(k))
 			}
 			n = AddWeight(n, w.Sum(x.GetField(k).Stack.E()))
 		}
@@ -387,6 +413,9 @@ func (w *Weigher) Weight(v Val) int64 {
 func (w *Weigher) Sum(vs []Val) int64 {
 	var n int64
 	for _, v := range vs {
+		if w.done() {
+			break
+		}
 		n = AddWeight(n, w.Weight(v))
 	}
 	return n

@@ -137,6 +137,7 @@ type Lst struct {
 	grown *grownItems
 	// res caches IsResolved: a list's items never change once it is made.
 	res triCell
+	frz bool // Freeze has been through the items
 }
 
 // NewLst is a new list.
@@ -1076,6 +1077,10 @@ func Freeze(v Val) {
 				todo = append(todo, o.fields.M[k].Stack.E()...)
 			}
 		case *Lst:
+			if o.frz {
+				continue
+			}
+			o.frz = true
 			todo = append(todo, o.Items...)
 		case *Concat:
 			todo = append(todo, o.Pieces...)

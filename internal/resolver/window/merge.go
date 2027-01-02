@@ -104,7 +104,7 @@ func foldInto(st, nxt []Val, lim *limits) []Val {
 		return st
 	}
 	if len(st) > 1 || len(nxt) > 1 || isPending(nxt[0]) || isPending(st[0]) {
-		if !lim.room(len(st) + len(nxt)) {
+		if !lim.room(len(st), len(nxt)) {
 			return st
 		}
 		return append(st, nxt...)
@@ -352,7 +352,7 @@ func chainFold(k string, found []*Slot, lim *limits) *Slot {
 			}
 		}
 		below := got.Stack.E()
-		if !lim.room(len(fs) + len(below)) { // before fs is copied
+		if !lim.room(len(fs), len(below)) { // before fs is copied
 			break
 		}
 		st := append(make([]Val, 0, len(fs)+len(below)), fs...)
@@ -399,7 +399,7 @@ func (x *fold) add(f *Slot) bool {
 		// in the fold adds nothing.
 		return false
 	} else {
-		if !x.lim.room(len(x.st) + len(fs)) { // before the first layer's stack is copied
+		if !x.lim.room(len(x.st), len(fs)) { // before the first layer's stack is copied
 			return true
 		}
 		if !x.owned {

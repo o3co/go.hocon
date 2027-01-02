@@ -230,6 +230,16 @@ func TestGuard(t *testing.T) {
 	if h := g.height(obj("x", v)); h != 4 {
 		t.Fatalf("height %d, want 4", h)
 	}
+	// A patch is no level of its own: its base is one, and its field is below.
+	base := obj("x", v) // height 4
+	for _, tc := range []struct {
+		field *Slot
+		want  int
+	}{{nil, 4}, {obj("z", one()).GetField("z"), 4}, {obj("z", obj("y", v)).GetField("z"), 5}} {
+		if h := g.height(NewPatch(base, "z", tc.field)); h != tc.want {
+			t.Fatalf("height %d of a patch, want %d", h, tc.want)
+		}
+	}
 	g.depth = stackBound - 3
 	if err := g.splice(v); err != nil {
 		t.Fatalf("a splice that reaches the bound: %v", err)

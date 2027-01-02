@@ -370,7 +370,7 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 		if restrict != nil { // §3.4: a list is returned unchanged
 			return x, nil
 		}
-		if x.Built && IsResolved(x) { // again would only copy it
+		if (x.Built || r.opts.Written != nil) && IsResolved(x) { // again would only copy it
 			return x, nil
 		}
 		if err := r.guard.enter(nil); err != nil {
@@ -773,7 +773,7 @@ func child(v Val, key string, parent Path, lim *limits) (*Slot, error) {
 			if st == nil {
 				st = s.Stack.E()
 			} else {
-				if !lim.room(len(st) + s.Stack.Len()) {
+				if !lim.room(len(st), s.Stack.Len()) {
 					break
 				}
 				st, merged = fallback(st, s.Stack.E(), lim, false), true

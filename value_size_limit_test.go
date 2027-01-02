@@ -190,6 +190,26 @@ func TestValueSizeLimitSharesTheSource(t *testing.T) {
 	}
 }
 
+// The size of the result is checked before all of it is put together: 1,000
+// fields that each add a key to an object of 50,000 end in the limit after
+// about 100 of them.
+func TestValueSizeLimitStopsEarly(t *testing.T) {
+	template := "t = {" + lines(50_000, "k%d = 1\n") + "}\n"
+	for _, fields := range []string{
+		lines(1000, "f%d = ${t} { extra = 1 }\n"),
+		lines(1000, "f%[1]d = ${t}\nf%[1]d = { extra = 1 }\n"),
+	} {
+		var err error
+		mb := allocated(func() { _, err = hocon.ParseString(template + fields) })
+		if !errors.Is(err, hocon.ErrResolutionLimit) {
+			t.Errorf("err = %v, want ErrResolutionLimit", err)
+		}
+		if mb > 2000 {
+			t.Errorf("%d MB allocated", mb)
+		}
+	}
+}
+
 // The list of ${NAME[]} is made once: 3,000 references to 2,000 variables end
 // in the limit, not in 6 million copies.
 func TestValueSizeLimitSharesEnvironmentLists(t *testing.T) {

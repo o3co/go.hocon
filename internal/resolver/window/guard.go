@@ -194,11 +194,13 @@ func heightKids(x Val) ([]Val, int) {
 		}
 		return kids, 0
 	case *Patch:
+		// The base is a level itself. The field put in it is one level down
+		// too, which a list around its entries stands for.
 		kids := []Val{t.Base}
 		if t.Field != nil {
-			kids = append(kids, t.Field.Stack.E()...)
+			kids = append(kids, NewLst(t.Field.Stack.E(), false))
 		}
-		return kids, 1
+		return kids, 0
 	case Object:
 		var kids []Val
 		for _, k := range t.FieldKeys() {
