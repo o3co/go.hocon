@@ -370,8 +370,8 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 		if restrict != nil { // §3.4: a list is returned unchanged
 			return x, nil
 		}
-		if (x.Built || r.opts.Written != nil) && IsResolved(x) { // again would only copy it
-			return x, nil
+		if x.final && IsResolved(x) { // §10.2 item 11
+			return copiedList(x), nil
 		}
 		if err := r.guard.enter(nil); err != nil {
 			return nil, err
@@ -387,7 +387,9 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 				items = append(items, res)
 			}
 		}
-		return NewLst(items, true), nil
+		out := NewLst(items, true)
+		out.final = allFinished(items)
+		return out, nil
 	case Object:
 		return r.resolveObj(x, view, restrict)
 	case *Subst:
@@ -402,28 +404,18 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 	return nil, fmt.Errorf("internal: cannot resolve %T", v)
 }
 
-// resolvedAlready: o holds what resolving it would give. That is asked of a
-// document's object only for ResolveWith, where Replace puts one object of the
-// source in many places.
-func (r *resolver) resolvedAlready(o Object) bool {
-	if x, ok := o.(*Obj); ok && !x.final && r.opts.Written == nil {
-		return false
-	}
-	return o.IsResolved()
-}
-
 func (r *resolver) resolveObj(o Object, view *View, restrict *Rest) (Object, error) {
 	if restrict == nil {
 		// §3.6: every key in order; an EMPTY slot is absent (§4.3), a missing
 		// value is omitted.
-		if r.resolvedAlready(o) { // its fields are shared, not copied again
-			return newFinal(o.Fields(), o.Flag()), nil
+		if o.finished() && o.IsResolved() { // §10.2 item 11
+			return newCopied(o, view, r.memo), nil
 		}
 		if err := r.guard.enter(nil); err != nil {
 			return nil, err
 		}
 		defer r.guard.leave(nil)
-		out := newFieldMap()
+		out, final := newFieldMap(), true
 		for _, k := range o.FieldKeys() {
 			s := o.GetField(k)
 			if _, empty := r.stackOf(s, view); empty != nil {
@@ -434,10 +426,14 @@ func (r *resolver) resolveObj(o Object, view *View, restrict *Rest) (Object, err
 				return nil, err
 			}
 			if !IsMissing(res) {
-				out.Set(k, NewSlot(k, NewStack(entriesOf(res)...), s.Path, false, nil))
+				es := entriesOf(res)
+				out.Set(k, NewSlot(k, NewStack(es...), s.Path, false, nil))
+				final = final && allFinished(es)
 			}
 		}
-		return newFinal(out, o.Flag()), nil
+		done := NewObj(out, o.Flag(), true)
+		done.final = final
+		return done, nil
 	}
 	k := restrict.Head()
 	res, err := r.resolveObjRestricted(o, view, k, restrict.Tail())

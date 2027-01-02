@@ -381,6 +381,10 @@ func (w *Weigher) Weight(v Val) int64 {
 		return w.count(scalarWeight(x))
 	case *Substituted:
 		return w.Weight(x.Base)
+	case *Copied:
+		return w.Weight(x.Base)
+	case *Lst:
+		v = x.Source()
 	}
 	if n, ok := w.memo[v.ID()]; ok {
 		return w.count(n)

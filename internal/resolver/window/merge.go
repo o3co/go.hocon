@@ -210,19 +210,22 @@ type Overlay struct {
 	fields *FieldMap
 	c      objCache
 	lazy   int
+	final  bool    // every layer is finished
 	lim    *limits // the resolve's, which bounds what a field folds to (§10.4)
 }
 
 func newOverlay(layers []Object, flag *bool, lim *limits) *Overlay {
 	o := &Overlay{id: nextID(), back: append([]Object(nil), layers...), setFlag: flag,
-		cache: map[string]*Slot{}, lim: lim}
+		cache: map[string]*Slot{}, final: true, lim: lim}
 	for _, l := range layers {
 		o.lazy = max(o.lazy, l.lazyDepth()+1)
+		o.final = o.final && l.finished()
 	}
 	return o
 }
 
 func (o *Overlay) lazyDepth() int { return o.lazy }
+func (o *Overlay) finished() bool { return o.final }
 
 func (o *Overlay) ID() uint64   { return o.id }
 func (o *Overlay) frozen() bool { return true }
@@ -276,15 +279,19 @@ func (o *Overlay) Flag() bool {
 // overlay still owns it (§3.2 W5: one overlay per walk).
 func (o *Overlay) appendLayer(l Object) {
 	o.back = append(o.back, l)
-	o.lazy = max(o.lazy, l.lazyDepth()+1)
-	o.changed()
+	o.added(l)
 }
 
 // pushTop adds a top layer. Only while the concatenation that made this
 // overlay still owns it (consolidate).
 func (o *Overlay) pushTop(l Object) {
 	o.front = append(o.front, l)
+	o.added(l)
+}
+
+func (o *Overlay) added(l Object) {
 	o.lazy = max(o.lazy, l.lazyDepth()+1)
+	o.final = o.final && l.finished()
 	o.changed()
 }
 
@@ -495,11 +502,11 @@ func (o *Overlay) FieldKeys() []string {
 	var walk func(Object)
 	walk = func(l Object) {
 		for {
-			s, ok := l.(*Substituted)
-			if !ok {
+			b := wrapped(l)
+			if b == nil {
 				break
 			}
-			l = s.Base
+			l = b
 		}
 		if done[l.ID()] {
 			return

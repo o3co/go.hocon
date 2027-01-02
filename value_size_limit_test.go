@@ -333,6 +333,31 @@ func TestKeptValueReadAgain(t *testing.T) {
 	}
 }
 
+// A resolved value that is read again is a value of its own, though it is not
+// copied until something reads it: what its fields are goes by where they stand
+// (xx.hocon resolution-model §10.2 item 11). Lightbend 1.4.10 gives the first
+// result and rejects the second document too.
+func TestResolvedValueReadAgain(t *testing.T) {
+	cfg, err := hocon.ParseString("b = ${?a.x} {}\na.x.x = 0\na.x.x = ${?b}\na.x.x = ${b.x}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cfg.GetIntE("a.x.x"); err != nil || got != 0 {
+		t.Errorf("a.x.x = %d, %v, want 0", got, err)
+	}
+	_, err = hocon.ParseString(`
+		c.x = ${?c}
+		b.x.y = ${c}
+		a = { z = ${?b.x} } { x = { y = ${a.x} }, z = ${a.x}, x = { y = ${b.x} } }
+		a.x.x = [ ${?a} ]
+		c.x = ${b}
+		a = ${?b} ${c.x}
+	`)
+	if err == nil || !strings.Contains(err.Error(), "circular reference") {
+		t.Errorf("err = %v, want a circular reference", err)
+	}
+}
+
 // allocated is how many MB f allocates in all.
 func allocated(f func()) uint64 {
 	var before, after runtime.MemStats

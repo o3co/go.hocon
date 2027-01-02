@@ -126,3 +126,16 @@ func (x *Substituted) lazyDepth() int                   { return x.lazy }
 func (x *Substituted) knownInert() tri                  { return x.inert }
 func (x *Substituted) setInert(b bool)                  { x.inert = triOf(b) }
 func (x *Substituted) Inert() bool                      { return objectInert(x) }
+
+func (x *Substituted) finished() bool { return x.Base.finished() }
+
+// wrapped is the object o shows the fields of under other slots, or nil.
+func wrapped(o Object) Object {
+	switch x := o.(type) {
+	case *Substituted:
+		return x.Base
+	case *Copied:
+		return x.Base
+	}
+	return nil
+}

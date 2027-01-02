@@ -172,6 +172,7 @@ func ResolveTreeWith(receiver *Tree, source *ObjectVal, opts Options) (res *Resu
 	}
 	src := treeFromObject(source, nil, true)
 	window.Freeze(src)
+	window.Finish(src)
 	replaced := func(mode window.ReplaceMode) *Tree {
 		return &Tree{root: window.Replace(receiver.root, src, lookupEnv(opts.UseSystemEnvironment), mode)}
 	}
@@ -356,6 +357,9 @@ type converter struct {
 // with every flag cleared at every level (window.Substituted), converted
 // once per base.
 func (c *converter) val(v window.Val, clear bool) Val {
+	if l, ok := v.(*window.Lst); ok {
+		v = l.Source()
+	}
 	memo := &c.memo
 	if clear {
 		memo = &c.cleared
@@ -390,6 +394,9 @@ func (c *converter) convert(v window.Val, clear bool) Val {
 	case window.Object:
 		if sub, ok := t.(*window.Substituted); ok && window.IsResolved(sub) {
 			return c.val(sub.Base, true)
+		}
+		if cp, ok := t.(*window.Copied); ok {
+			return c.val(cp.Base, clear)
 		}
 		out := newObjectVal()
 		out.flag = t.Flag() && !clear

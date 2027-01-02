@@ -136,14 +136,24 @@ type Lst struct {
 	// (joinLists); nil otherwise.
 	grown *grownItems
 	// res caches IsResolved: a list's items never change once it is made.
-	res triCell
-	frz bool // Freeze has been through the items
+	res   triCell
+	frz   bool // Freeze has been through the items
+	final bool // finished(items)
+	of    *Lst // the list it is a copy of (copiedList), or nil
 }
 
 // NewLst is a new list.
 func NewLst(items []Val, built bool) *Lst { return &Lst{id: nextID(), Items: items, Built: built} }
 
 func (l *Lst) ID() uint64 { return l.id }
+
+// Source is the list l is a copy of, or l: both have the same items.
+func (l *Lst) Source() *Lst {
+	if l.of != nil {
+		return l.of
+	}
+	return l
+}
 
 // grownItems is an append-only array that the lists of a chain of joins
 // share: each is a prefix of it.
@@ -162,6 +172,7 @@ func joinLists(l, r *Lst, built bool) *Lst {
 	g.items = append(g.items, r.Items...)
 	out := NewLst(g.items[:len(g.items):len(g.items)], built)
 	out.grown = g
+	out.final = l.final && r.final
 	if built {
 		// Resolved exactly when both are; asked here, where both answers are
 		// kept, instead of walking the joined items.
@@ -324,6 +335,12 @@ type Object interface {
 	// Inert: every entry of every field is inert (§10.2 item 9).
 	Inert() bool
 
+	// finished: the result of an unrestricted resolve, and made of nothing else
+	// (§10.2 item 11). If it is resolved too, resolving it again only copies it,
+	// in every view. A restricted object is never finished: the field a lookup
+	// put in stands for the document's, which a view may map. Known when the
+	// object is made, as layers can nest without end.
+	finished() bool
 	knownInert() tri
 	// lazyDepth is how many lazy objects an accessor reads through below
 	// this one (guard): 0 for a plain object.
@@ -400,11 +417,8 @@ type Obj struct {
 	fields *FieldMap
 	flag   bool
 	frz    bool
-	// final: the result of an unrestricted resolve. If it is resolved,
-	// resolving it again would only copy it; if it keeps something unresolved
-	// (§8.2), that may change it.
-	final bool
-	c     objCache
+	final  bool // see finished
+	c      objCache
 }
 
 // NewObj is a new plain object over fields (nil for none).
@@ -415,11 +429,26 @@ func NewObj(fields *FieldMap, flag, frozen bool) *Obj {
 	return &Obj{id: nextID(), fields: fields, flag: flag, frz: frozen}
 }
 
-// newFinal is the result of an unrestricted resolve.
-func newFinal(fields *FieldMap, flag bool) *Obj {
-	o := NewObj(fields, flag, true)
-	o.final = true
-	return o
+func (o *Obj) finished() bool { return o.final }
+
+// allFinished: every value is a scalar, or a list or an object that is finished.
+func allFinished(vs []Val) bool {
+	for _, v := range vs {
+		switch x := v.(type) {
+		case *Scalar:
+		case *Lst:
+			if !x.final {
+				return false
+			}
+		case Object:
+			if !x.finished() {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (o *Obj) ID() uint64              { return o.id }
@@ -587,6 +616,7 @@ func NewPatch(base Object, key string, field *Slot) *Patch {
 }
 
 func (p *Patch) lazyDepth() int { return p.lazy }
+func (p *Patch) finished() bool { return false }
 
 func (p *Patch) ID() uint64   { return p.id }
 func (p *Patch) Flag() bool   { return p.Base.Flag() }
@@ -1059,6 +1089,30 @@ func HasPath(v Val, path []string) bool {
 		v = s.Stack.Top()
 	}
 	return true
+}
+
+// Finish marks a resolved tree as finished, as if its resolve had made it: the
+// source of a ResolveWith, which is made from public values.
+func Finish(v Val) {
+	todo := []Val{v}
+	for len(todo) > 0 {
+		x := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		switch o := x.(type) {
+		case *Obj:
+			if !o.final {
+				o.final = true
+				for _, k := range o.fields.Keys {
+					todo = append(todo, o.fields.M[k].Stack.E()...)
+				}
+			}
+		case *Lst:
+			if !o.final {
+				o.final = true
+				todo = append(todo, o.Items...)
+			}
+		}
+	}
 }
 
 // Freeze marks every object of a finished tree frozen (§10.2). A frozen
