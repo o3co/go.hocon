@@ -397,7 +397,10 @@ type Obj struct {
 	fields *FieldMap
 	flag   bool
 	frz    bool
-	c      objCache
+	// final: the result of an unrestricted resolve, which resolving again would
+	// only copy, also when it keeps something unresolved (§8.2).
+	final bool
+	c     objCache
 }
 
 // NewObj is a new plain object over fields (nil for none).
@@ -406,6 +409,13 @@ func NewObj(fields *FieldMap, flag, frozen bool) *Obj {
 		fields = newFieldMap()
 	}
 	return &Obj{id: nextID(), fields: fields, flag: flag, frz: frozen}
+}
+
+// newFinal is the result of an unrestricted resolve.
+func newFinal(fields *FieldMap, flag bool) *Obj {
+	o := NewObj(fields, flag, true)
+	o.final = true
+	return o
 }
 
 func (o *Obj) ID() uint64              { return o.id }
@@ -894,17 +904,13 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 	todo := append([]Val(nil), start...)
 	var seen []*Obj
 	var lists []*Lst
-	// A container that holds others may stand in many places: walked once.
+	// A container that is large or holds others may stand in many places: it is
+	// walked once.
 	met := map[uint64]bool{}
-	again := func(id uint64, kids []Val) bool {
-		if !slices.ContainsFunc(kids, func(v Val) bool { _, ok := v.(*Scalar); return !ok }) {
-			return false
+	meet := func(id uint64, kids []Val) {
+		if len(kids) > 8 || slices.ContainsFunc(kids, func(v Val) bool { _, ok := v.(*Scalar); return !ok }) {
+			met[id] = true
 		}
-		if met[id] {
-			return true
-		}
-		met[id] = true
-		return false
 	}
 	verdict := func(ok bool) bool {
 		if !ok {
@@ -939,9 +945,10 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 			case no:
 				return verdict(false)
 			}
-			if again(x.id, x.Items) {
+			if met[x.id] {
 				continue
 			}
+			meet(x.id, x.Items)
 			lists = append(lists, x)
 			todo = append(todo, x.Items...)
 			continue
@@ -952,6 +959,9 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 				}
 				continue
 			}
+			if met[x.id] {
+				continue
+			}
 			kids := make([]Val, 0, len(x.fields.Keys))
 			for _, k := range x.fields.Keys {
 				s := x.fields.M[k]
@@ -960,9 +970,7 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 				}
 				kids = append(kids, s.Stack.Top())
 			}
-			if again(x.id, kids) {
-				continue
-			}
+			meet(x.id, kids)
 			seen = append(seen, x)
 			todo = append(todo, kids...)
 			continue

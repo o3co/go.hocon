@@ -94,9 +94,6 @@ type resolver struct {
 	interned map[string]*Stack
 	// §5.5: one Substituted per (value, substitution).
 	substituted map[[2]uint64]*Substituted
-	// For ResolveWith: the result of each list and object that holds nothing to
-	// resolve, as Replace puts one value of the source in many places.
-	given map[uint64]Val
 	// §6.1: the active (Subst, View) pairs.
 	active map[activeKey]bool
 	// §5.3 / §11 J7: > 0 while find walks a kept stack again; no full result
@@ -135,9 +132,6 @@ func newResolver(root Object, opts Options) *resolver {
 		limits:      limits{document: root, written: opts.Written},
 	}
 	r.subs = newSubstitutes(&r.limits)
-	if opts.Written != nil {
-		r.given = map[uint64]Val{}
-	}
 	return r
 }
 
@@ -374,8 +368,8 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 		if restrict != nil { // §3.4: a list is returned unchanged
 			return x, nil
 		}
-		if hit := r.given[x.id]; hit != nil {
-			return hit, nil
+		if x.Built { // its items are resolved already: again would only copy it
+			return x, nil
 		}
 		if err := r.guard.enter(nil); err != nil {
 			return nil, err
@@ -391,11 +385,7 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 				items = append(items, res)
 			}
 		}
-		out := NewLst(items, true)
-		if r.given != nil && IsResolved(x) {
-			r.given[x.id] = out
-		}
-		return out, nil
+		return NewLst(items, true), nil
 	case Object:
 		return r.resolveObj(x, view, restrict)
 	case *Subst:
@@ -410,12 +400,22 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 	return nil, fmt.Errorf("internal: cannot resolve %T", v)
 }
 
+// resolvedAlready: o holds what resolving it would give. That is asked of a
+// document's object only for ResolveWith, where Replace puts one object of the
+// source in many places.
+func (r *resolver) resolvedAlready(o Object) bool {
+	if x, ok := o.(*Obj); ok {
+		return x.final || r.opts.Written != nil && x.IsResolved()
+	}
+	return o.IsResolved()
+}
+
 func (r *resolver) resolveObj(o Object, view *View, restrict *Rest) (Object, error) {
 	if restrict == nil {
 		// §3.6: every key in order; an EMPTY slot is absent (§4.3), a missing
 		// value is omitted.
-		if hit := r.given[o.ID()]; hit != nil {
-			return hit.(Object), nil
+		if r.resolvedAlready(o) { // its fields are shared, not copied again
+			return newFinal(o.Fields(), o.Flag()), nil
 		}
 		if err := r.guard.enter(nil); err != nil {
 			return nil, err
@@ -435,11 +435,7 @@ func (r *resolver) resolveObj(o Object, view *View, restrict *Rest) (Object, err
 				out.Set(k, NewSlot(k, NewStack(entriesOf(res)...), s.Path, false, nil))
 			}
 		}
-		res := NewObj(out, o.Flag(), true)
-		if r.given != nil && o.IsResolved() {
-			r.given[o.ID()] = res
-		}
-		return res, nil
+		return newFinal(out, o.Flag()), nil
 	}
 	k := restrict.Head()
 	res, err := r.resolveObjRestricted(o, view, k, restrict.Tail())
