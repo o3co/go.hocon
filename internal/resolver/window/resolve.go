@@ -619,7 +619,7 @@ func (r *resolver) resolveConcat(c *Concat, view *View) (Val, error) {
 			// meet their new neighbours.
 			kept = true
 			if u.Pieces != nil {
-				if err := r.limits.keptGrows(c, pieces, u.Pieces); err != nil {
+				if err := r.limits.keptGrows(c, len(pieces)+len(u.Pieces)); err != nil {
 					return nil, err
 				}
 				pieces = append(pieces, u.Pieces...)

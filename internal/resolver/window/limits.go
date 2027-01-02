@@ -134,12 +134,10 @@ func (l *limits) kept(c *Concat, pieces []Val) error {
 	return l.build(1+joinWeight(pieces), c.FPath, c.Line, c.Col)
 }
 
-// keptGrows: c, which has pieces, is about to take in those of a kept one.
-func (l *limits) keptGrows(c *Concat, pieces, more []Val) error {
-	if l.built+int64(len(pieces)+len(more)) < sizeAllowance {
-		return nil
-	}
-	return l.fits(1+joinWeight(concatVals(pieces, more)), c.FPath, c.Line, c.Col)
+// keptGrows: c is about to have so many pieces, as it takes in those of a kept
+// one. What they weigh is counted when c is complete (join, kept).
+func (l *limits) keptGrows(c *Concat, pieces int) error {
+	return l.fits(1+int64(pieces), c.FPath, c.Line, c.Col)
 }
 
 // stack: the walk of the field at returns a stack of entries.
