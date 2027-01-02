@@ -144,7 +144,7 @@ func wrapResolveError(err error, filePath, origin string) error {
 		// errors.Is(err, ErrNotResolved) detects it.
 		cause = ErrNotResolved
 	case resolver.KindLimit:
-		cause = ErrResolutionLimit // §10.3
+		cause = ErrResolutionLimit // §10.3, §10.4
 	}
 	return &ResolveError{
 		Message:           re.Message,

@@ -178,13 +178,31 @@ func (g *guard) height(v Val) int {
 	}
 }
 
-// heightKids are the values directly below x, and whether x is a level.
+// heightKids are the values directly below x, and whether x is a level. A lazy
+// merge or a patch is asked for its parts, not its fields, which would put
+// them together (§10.4 counts that): it nests no deeper than they do.
 func heightKids(x Val) ([]Val, int) {
 	switch t := x.(type) {
 	case *Substituted:
 		// The rewrite keeps the base's shape, or puts a reference (height
 		// 0) where a child was.
-		return []Val{t.Base}, 0
+		return []Val{t.Inner}, 0
+	case *Copied:
+		return []Val{t.Inner}, 0
+	case *Overlay:
+		var kids []Val
+		for l := range t.layers {
+			kids = append(kids, l)
+		}
+		return kids, 0
+	case *Patch:
+		// The base is a level itself. The field put in it is one level down
+		// too, which a list around its entries stands for.
+		kids := []Val{t.Base}
+		if t.Field != nil {
+			kids = append(kids, NewLst(t.Field.Stack.E(), false))
+		}
+		return kids, 0
 	case Object:
 		var kids []Val
 		for _, k := range t.FieldKeys() {

@@ -39,6 +39,9 @@ type Options struct {
 	AllowUnresolved bool
 	// OriginDescription prefixes error messages.
 	OriginDescription string
+	// Written is what the caller wrote, when that is not the root: for
+	// ResolveWith, the receiver before Replace, and the source (§10.4).
+	Written []Object
 }
 
 // reEntry is §6.2: a re-entry, on its way out through the cycle's active
@@ -83,6 +86,7 @@ type activeKey struct {
 type resolver struct {
 	root  Object
 	opts  Options
+	env   *environment
 	memo  *memo
 	subs  *substitutes
 	rests *suffixes
@@ -103,21 +107,34 @@ type resolver struct {
 // Resolve resolves root (§3.1). Under AllowUnresolved the result may hold
 // Unresolved values.
 func Resolve(root Object, opts Options) (Object, error) {
-	return newResolver(root, opts).resolveObj(root, RootView, nil)
+	r := newResolver(root, opts)
+	out, err := r.resolveObj(root, RootView, nil)
+	if over := r.limits.past(); over != nil { // whatever else the values cut there led to
+		return nil, over
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := r.limits.finished(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func newResolver(root Object, opts Options) *resolver {
-	return &resolver{
+	r := &resolver{
 		root:        root,
 		opts:        opts,
+		env:         newEnvironment(opts.LookupEnv),
 		memo:        newMemo(),
-		subs:        newSubstitutes(foldEntries),
 		rests:       newSuffixes(),
 		interned:    map[string]*Stack{},
 		substituted: map[[2]uint64]*Substituted{},
 		active:      map[activeKey]bool{},
-		limits:      limits{document: root},
+		limits:      limits{document: root, written: opts.Written},
 	}
+	r.subs = newSubstitutes(&r.limits)
+	return r
 }
 
 // leave ends a substitution's frame.
@@ -145,6 +162,9 @@ func (r *resolver) valueOf(slot *Slot, view *View, restrict *Rest) (Val, error) 
 	}
 	defer r.guard.leave(slot.Path)
 	v, err := r.walk(slot, view, restrict)
+	if err == nil {
+		err = r.limits.past()
+	}
 	if err == nil {
 		err = r.guard.returned(v)
 	}
@@ -202,7 +222,7 @@ func (r *resolver) walk(slot *Slot, view *View, restrict *Rest) (Val, error) {
 	var merged []Val
 	// §10.2 item 9: every entry folded so far, by identity (a map, so each
 	// step stays O(1)), and whether a value kept unresolved was met.
-	seen := map[uint64]Val{}
+	var seen entrySet
 	kept := false
 	owned := false   // merged is a slice of this walk's own
 	var own *Overlay // the walk's own merge overlay (§10.2)
@@ -252,7 +272,7 @@ func (r *resolver) walk(slot *Slot, view *View, restrict *Rest) (Val, error) {
 			// kept unresolved (§8.2) is met, nothing after it is skipped.
 			var keep []Val
 			for _, x := range rs {
-				if seen[x.ID()] == x && IsInert(x) {
+				if seen.has(x) && IsInert(x) {
 					continue
 				}
 				keep = append(keep, x)
@@ -262,10 +282,15 @@ func (r *resolver) walk(slot *Slot, view *View, restrict *Rest) (Val, error) {
 			}
 			rs = keep
 		}
-		for _, x := range rs {
-			seen[x.ID()] = x
-		}
 		kept = kept || hasUnresolved(rs)
+		if !kept { // seen is not asked any more
+			seen.add(rs)
+		}
+		if n := len(merged) + len(rs); n > 2 && merged != nil {
+			if err := r.limits.stackGrows(slot.Path, n); err != nil {
+				return nil, err
+			}
+		}
 		mo, mObj := firstObj(merged)
 		ro, rObj := firstObj(rs)
 		switch {
@@ -274,7 +299,7 @@ func (r *resolver) walk(slot *Slot, view *View, restrict *Rest) (Val, error) {
 		case len(merged) == 1 && len(rs) == 1 && mObj && rObj && !mo.Flag():
 			// F5 object over object: one overlay per walk, extended in place.
 			if own == nil || Val(own) != merged[0] {
-				own = newOverlay([]Object{mo}, nil)
+				own = newOverlay([]Object{mo}, nil, &r.limits)
 				merged, owned = []Val{own}, true
 			}
 			own.appendLayer(ro)
@@ -287,11 +312,16 @@ func (r *resolver) walk(slot *Slot, view *View, restrict *Rest) (Val, error) {
 			}
 			merged = append(merged, rs...)
 		default:
-			merged, owned = fallback(merged, rs, true, false), false
+			merged, owned = fallback(merged, rs, &r.limits, false), false
 		}
 	}
 	if merged == nil {
 		return Missing, nil
+	}
+	if len(merged) > 1 {
+		if err := r.limits.stack(slot.Path, len(merged)); err != nil {
+			return nil, err
+		}
 	}
 	var result Val
 	switch {
@@ -340,6 +370,9 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 		if restrict != nil { // §3.4: a list is returned unchanged
 			return x, nil
 		}
+		if x.final && IsResolved(x) { // §10.2 item 11
+			return copiedList(x), nil
+		}
 		if err := r.guard.enter(nil); err != nil {
 			return nil, err
 		}
@@ -354,7 +387,9 @@ func (r *resolver) resolve(v Val, view *View, restrict *Rest) (Val, error) {
 				items = append(items, res)
 			}
 		}
-		return NewLst(items, true), nil
+		out := NewLst(items, true)
+		out.final = allFinished(items)
+		return out, nil
 	case Object:
 		return r.resolveObj(x, view, restrict)
 	case *Subst:
@@ -373,11 +408,14 @@ func (r *resolver) resolveObj(o Object, view *View, restrict *Rest) (Object, err
 	if restrict == nil {
 		// §3.6: every key in order; an EMPTY slot is absent (§4.3), a missing
 		// value is omitted.
+		if o.finished() && o.IsResolved() { // §10.2 item 11
+			return newCopied(o, view, r.memo), nil
+		}
 		if err := r.guard.enter(nil); err != nil {
 			return nil, err
 		}
 		defer r.guard.leave(nil)
-		out := newFieldMap()
+		out, final := newFieldMap(), true
 		for _, k := range o.FieldKeys() {
 			s := o.GetField(k)
 			if _, empty := r.stackOf(s, view); empty != nil {
@@ -388,10 +426,14 @@ func (r *resolver) resolveObj(o Object, view *View, restrict *Rest) (Object, err
 				return nil, err
 			}
 			if !IsMissing(res) {
-				out.Set(k, NewSlot(k, NewStack(entriesOf(res)...), s.Path, false, nil))
+				es := entriesOf(res)
+				out.Set(k, NewSlot(k, NewStack(es...), s.Path, false, nil))
+				final = final && allFinished(es)
 			}
 		}
-		return NewObj(out, o.Flag(), true), nil
+		done := NewObj(out, o.Flag(), true)
+		done.final = final
+		return done, nil
 	}
 	k := restrict.Head()
 	res, err := r.resolveObjRestricted(o, view, k, restrict.Tail())
@@ -575,6 +617,9 @@ func (r *resolver) resolveConcat(c *Concat, view *View) (Val, error) {
 			// meet their new neighbours.
 			kept = true
 			if u.Pieces != nil {
+				if err := r.limits.keptGrows(c, len(pieces)+len(u.Pieces)); err != nil {
+					return nil, err
+				}
 				pieces = append(pieces, u.Pieces...)
 				continue
 			}
@@ -585,7 +630,10 @@ func (r *resolver) resolveConcat(c *Concat, view *View) (Val, error) {
 	if len(pieces) > 0 {
 		if kept {
 			// Kept, not joined; the joins Lightbend still makes are checked,
-			// left to right.
+			// left to right, and counted before that.
+			if err := r.limits.kept(c, pieces); err != nil {
+				return nil, err
+			}
 			if err := r.checkKeptJoins(pieces, c); err != nil {
 				return nil, err
 			}
@@ -596,7 +644,7 @@ func (r *resolver) resolveConcat(c *Concat, view *View) (Val, error) {
 			}
 			// No piece is kept unresolved, and at resolve time every pair of
 			// resolved pieces joins or raises (§1.3), so one remains.
-			joined, err := consolidate(pieces, false, c.Line, c.Col)
+			joined, err := consolidate(pieces, &r.limits, c.Line, c.Col)
 			if err != nil {
 				return nil, r.joinErr(err, c)
 			}
@@ -638,7 +686,7 @@ func (r *resolver) checkKeptJoins(pieces []Val, c *Concat) error {
 		if u, ok := x.(*Unresolved); ok {
 			prev := last
 			if len(run) > 0 {
-				joined, err := consolidate(run, false, c.Line, c.Col)
+				joined, err := consolidate(run, &r.limits, c.Line, c.Col)
 				if err != nil {
 					return r.joinErr(err, c)
 				}
@@ -663,7 +711,7 @@ func (r *resolver) checkKeptJoins(pieces []Val, c *Concat) error {
 		pending = false
 	}
 	if len(run) > 0 {
-		if _, err := consolidate(run, false, c.Line, c.Col); err != nil {
+		if _, err := consolidate(run, &r.limits, c.Line, c.Col); err != nil {
 			return r.joinErr(err, c)
 		}
 	}
@@ -692,12 +740,13 @@ func (r *resolver) pendingNextToList(c *Concat) error {
 // unresolved (§8.2) below an object first is keptValueHides: it may still
 // hold or hide the key (§11 J7). The fold is judged on the stacks as the
 // restriction left them, never on a memoized result (§5.3).
-func child(v Val, key string, parent Path) (*Slot, error) {
+func child(v Val, key string, parent Path, lim *limits) (*Slot, error) {
 	switch x := v.(type) {
 	case Object:
 		return x.GetField(key), nil
 	case *Partial:
 		var st []Val
+		merged := false
 		for i, layer := range x.Stack {
 			lo, isObj := layer.(Object)
 			if !isObj {
@@ -720,7 +769,10 @@ func child(v Val, key string, parent Path) (*Slot, error) {
 			if st == nil {
 				st = s.Stack.E()
 			} else {
-				st = fallback(st, s.Stack.E(), true, false)
+				if !lim.room(len(st), s.Stack.Len()) {
+					break
+				}
+				st, merged = fallback(st, s.Stack.E(), lim, false), true
 			}
 			if StackIgnoresFallbacks(st) {
 				break
@@ -728,6 +780,9 @@ func child(v Val, key string, parent Path) (*Slot, error) {
 		}
 		if st == nil {
 			return nil, nil
+		}
+		if merged {
+			lim.mergedField(len(st))
 		}
 		return NewSlot(key, NewStack(st...), joinPath(parent, key), true, nil), nil
 	}
@@ -810,7 +865,7 @@ func (r *resolver) descend(path Path, view *View, s *Subst) (*Slot, *Empty, bool
 		if IsMissing(v) {
 			return nil, nil, false, nil
 		}
-		next, err := child(v, path[j+1], slot.Path)
+		next, err := child(v, path[j+1], slot.Path, &r.limits)
 		if err != nil {
 			var kh *keptValueHides
 			if errors.As(err, &kh) {
@@ -973,7 +1028,7 @@ func (r *resolver) lookup(s *Subst, view *View, restrict *Rest, mark *int) (Val,
 	}
 	*mark = r.memo.mark()
 	if slot == nil {
-		if env := fromEnv(r.opts.LookupEnv, s); env != nil { // step 3
+		if env := r.env.value(s); env != nil { // step 3
 			return env, nil
 		}
 		if empty != nil {

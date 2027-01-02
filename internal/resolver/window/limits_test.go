@@ -133,3 +133,45 @@ func TestLimitCountsAreTheModels(t *testing.T) {
 		})
 	}
 }
+
+// What a resolve builds (§10.4), and the size of its result, as the reference
+// model counts them.
+func TestBuiltCountsAreTheModels(t *testing.T) {
+	for _, tc := range []struct {
+		name, src   string
+		unresolved  bool
+		built, size int64
+	}{
+		{"joined texts", "a = xxxxxxxxxxxxxxxx\nb = ${a}${a}\nc = ${b} ${b}\n", false, 11, 11},
+		{"appended list", "a = [1]\na += 2\na += 3\n", false, 9, 5},
+		{"merged objects", "t = { x = { p = 1 } }\na = ${t}\na = { x = { q = 2 } }\nb = ${t} ${a}\n", false, 20, 12},
+		{"objects read through a path", "r = ${c.x}\ny = 1\na = { x = ${y} }\nb = ${a}\nb = ${a}\nc = ${b}\nc = ${b}\n", false, 22, 9},
+		{"list and object", "r = ${?b.x}\ny = 1\na = [${y}]\na = { x = ${y} }\nb = ${a}\nb = ${a}\n", false, 7, 6},
+		{"kept concatenation", "a = x${missing}\nb = ${a}${a}\nc = ${b}y${b}\n", true, 18, 19},
+		{"kept stack", "a = [${missing}]\nb = ${a}\nb = ${a}\nc = ${b}\nc = ${b}\n", true, 8, 15},
+		{"list kept in merged objects", "a = { x = [${missing}] }\nb = ${a}${a}\nc = ${b}${b}\n", true, 26, 18},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ast, err := parser.ParseBytes([]byte(tc.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := Build(ast, nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			Freeze(root)
+			r := newResolver(root, Options{AllowUnresolved: tc.unresolved})
+			out, err := r.resolveObj(root, RootView, nil)
+			if err == nil {
+				err = r.limits.finished(out)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if size := (&Weigher{keys: true}).Weight(out); r.limits.built != tc.built || size != tc.size {
+				t.Errorf("built %d, size %d; want %d, %d", r.limits.built, size, tc.built, tc.size)
+			}
+		})
+	}
+}

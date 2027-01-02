@@ -30,6 +30,7 @@ import "iter"
 type Substituted struct {
 	id     uint64
 	Base   Object
+	Inner  Object // see inner
 	Subst  *Subst
 	Path   Path
 	cache  map[string]*Slot
@@ -40,8 +41,8 @@ type Substituted struct {
 }
 
 func newSubstituted(base Object, s *Subst, path Path) *Substituted {
-	return &Substituted{id: nextID(), Base: base, Subst: s, Path: path, cache: map[string]*Slot{},
-		lazy: base.lazyDepth() + 1}
+	return &Substituted{id: nextID(), Base: base, Inner: inner(base), Subst: s, Path: path,
+		cache: map[string]*Slot{}, lazy: base.lazyDepth() + 1}
 }
 
 func (x *Substituted) ID() uint64   { return x.id }
@@ -61,13 +62,18 @@ func (x *Substituted) GetField(k string) *Slot {
 		// cache (py.hocon#88).
 		return nil
 	}
+	own := f
 	top := f.Stack.Top()
 	if to, isObj := top.(Object); f.Stack.Len() == 1 && isObj {
 		// A child object goes through the same rule (flags cleared, or
 		// deferred below it), unless it is unresolved and clean.
 		if _, already := to.(*Substituted); !already {
 			if to.IsResolved() || CarriesStack(f.Stack.E()) {
-				inner := newSubstituted(to, x.Subst, joinPath(x.Path, k))
+				var path Path // only a reference needs it, and a resolved object gets none
+				if !to.IsResolved() {
+					path = joinPath(x.Path, k)
+				}
+				inner := newSubstituted(to, x.Subst, path)
 				f = NewSlot(k, NewStack(inner), f.Path, f.Synth, f.Origin)
 			}
 		}
@@ -84,17 +90,19 @@ func (x *Substituted) GetField(k string) *Slot {
 		ref := NewSubst(joinPath(x.Path, k), s.Optional, s.PrefixLen, false, s.Line, s.Col, root)
 		f = NewSlot(k, NewStack(ref), f.Path, true, nil)
 	}
-	x.cache[k] = f
+	if f != own { // the base answers again for a field that is its own
+		x.cache[k] = f
+	}
 	return f
 }
 
 // FieldKeys is exactly the base's keys (§10.2 item 6).
-func (x *Substituted) FieldKeys() []string { return x.Base.FieldKeys() }
-func (x *Substituted) NKeys() int          { return x.Base.NKeys() }
+func (x *Substituted) FieldKeys() []string { return x.Inner.FieldKeys() }
+func (x *Substituted) NKeys() int          { return x.Inner.NKeys() }
 
 func (x *Substituted) Fields() *FieldMap {
 	if x.fields == nil {
-		keys := x.Base.FieldKeys()
+		keys := x.FieldKeys()
 		fm := &FieldMap{M: make(map[string]*Slot, len(keys))}
 		for _, k := range keys {
 			fm.Set(k, x.GetField(k))
@@ -119,3 +127,19 @@ func (x *Substituted) lazyDepth() int                   { return x.lazy }
 func (x *Substituted) knownInert() tri                  { return x.inert }
 func (x *Substituted) setInert(b bool)                  { x.inert = triOf(b) }
 func (x *Substituted) Inert() bool                      { return objectInert(x) }
+
+func (x *Substituted) finished() bool { return x.Base.finished() }
+
+// inner is what o is a wrapper of (Substituted, Copied), or o. It has the same
+// keys in the same order, and the same values once o is resolved, so it is asked
+// for what does not go by slots. Kept on each wrapper: a chain of references
+// wraps an object once per link.
+func inner(o Object) Object {
+	switch x := o.(type) {
+	case *Substituted:
+		return x.Inner
+	case *Copied:
+		return x.Inner
+	}
+	return o
+}

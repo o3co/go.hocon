@@ -136,7 +136,10 @@ type Lst struct {
 	// (joinLists); nil otherwise.
 	grown *grownItems
 	// res caches IsResolved: a list's items never change once it is made.
-	res triCell
+	res   triCell
+	frz   bool // Freeze has been through the items
+	final bool // finished(items)
+	of    *Lst // the list it is a copy of (copiedList), or nil
 }
 
 // NewLst is a new list.
@@ -144,26 +147,37 @@ func NewLst(items []Val, built bool) *Lst { return &Lst{id: nextID(), Items: ite
 
 func (l *Lst) ID() uint64 { return l.id }
 
+// Source is the list l is a copy of, or l: both have the same items.
+func (l *Lst) Source() *Lst {
+	if l.of != nil {
+		return l.of
+	}
+	return l
+}
+
 // grownItems is an append-only array that the lists of a chain of joins
 // share: each is a prefix of it.
 type grownItems struct{ items []Val }
 
-// joinLists is a resolve-time list join (§1.3 rule 2). `a += v` written N
+// joinLists is a list join (§1.3 rule 2), built when resolving. `a += v` written N
 // times joins each value to the list so far, and every list of the chain stays
 // in the memo, so copying the left list at each join would theoretically keep
 // O(N²) items. A left list that ends where its array ends is extended in that
 // array instead: O(N) items for the chain. Its own items are never changed.
-func joinLists(l, r *Lst) *Lst {
+func joinLists(l, r *Lst, built bool) *Lst {
 	g := l.grown
 	if g == nil || len(g.items) != len(l.Items) {
-		g = &grownItems{items: append(make([]Val, 0, 2*(len(l.Items)+len(r.Items))), l.Items...)}
+		g = &grownItems{items: append(make([]Val, 0, len(l.Items)+len(r.Items)), l.Items...)}
 	}
 	g.items = append(g.items, r.Items...)
-	out := NewLst(g.items[:len(g.items):len(g.items)], true)
+	out := NewLst(g.items[:len(g.items):len(g.items)], built)
 	out.grown = g
-	// Resolved exactly when both are; asked here, where both answers are
-	// kept, instead of walking the joined items.
-	out.res.set(triOf(IsResolved(l) && IsResolved(r)))
+	out.final = l.final && r.final
+	if built {
+		// Resolved exactly when both are; asked here, where both answers are
+		// kept, instead of walking the joined items.
+		out.res.set(triOf(IsResolved(l) && IsResolved(r)))
+	}
 	return out
 }
 
@@ -321,6 +335,12 @@ type Object interface {
 	// Inert: every entry of every field is inert (§10.2 item 9).
 	Inert() bool
 
+	// finished: the result of an unrestricted resolve, and made of nothing else
+	// (§10.2 item 11). If it is resolved too, resolving it again only copies it,
+	// in every view. A restricted object is never finished: the field a lookup
+	// put in stands for the document's, which a view may map. Known when the
+	// object is made, as layers can nest without end.
+	finished() bool
 	knownInert() tri
 	// lazyDepth is how many lazy objects an accessor reads through below
 	// this one (guard): 0 for a plain object.
@@ -397,6 +417,7 @@ type Obj struct {
 	fields *FieldMap
 	flag   bool
 	frz    bool
+	final  bool // see finished
 	c      objCache
 }
 
@@ -406,6 +427,28 @@ func NewObj(fields *FieldMap, flag, frozen bool) *Obj {
 		fields = newFieldMap()
 	}
 	return &Obj{id: nextID(), fields: fields, flag: flag, frz: frozen}
+}
+
+func (o *Obj) finished() bool { return o.final }
+
+// allFinished: every value is a scalar, or a list or an object that is finished.
+func allFinished(vs []Val) bool {
+	for _, v := range vs {
+		switch x := v.(type) {
+		case *Scalar:
+		case *Lst:
+			if !x.final {
+				return false
+			}
+		case Object:
+			if !x.finished() {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (o *Obj) ID() uint64              { return o.id }
@@ -573,6 +616,7 @@ func NewPatch(base Object, key string, field *Slot) *Patch {
 }
 
 func (p *Patch) lazyDepth() int { return p.lazy }
+func (p *Patch) finished() bool { return false }
 
 func (p *Patch) ID() uint64   { return p.id }
 func (p *Patch) Flag() bool   { return p.Base.Flag() }
@@ -894,6 +938,14 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 	todo := append([]Val(nil), start...)
 	var seen []*Obj
 	var lists []*Lst
+	// A container that is large or holds others may stand in many places: it is
+	// walked once.
+	met := map[uint64]bool{}
+	meet := func(id uint64, kids []Val) {
+		if len(kids) > 8 || slices.ContainsFunc(kids, func(v Val) bool { _, ok := v.(*Scalar); return !ok }) {
+			met[id] = true
+		}
+	}
 	verdict := func(ok bool) bool {
 		if !ok {
 			if owner != nil {
@@ -927,6 +979,10 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 			case no:
 				return verdict(false)
 			}
+			if met[x.id] {
+				continue
+			}
+			meet(x.id, x.Items)
 			lists = append(lists, x)
 			todo = append(todo, x.Items...)
 			continue
@@ -937,14 +993,20 @@ func resolvedWalk(start []Val, owner *Lst) bool {
 				}
 				continue
 			}
-			seen = append(seen, x)
+			if met[x.id] {
+				continue
+			}
+			kids := make([]Val, 0, len(x.fields.Keys))
 			for _, k := range x.fields.Keys {
 				s := x.fields.M[k]
 				if s.Stack.Len() != 1 {
 					return verdict(false)
 				}
-				todo = append(todo, s.Stack.Top())
+				kids = append(kids, s.Stack.Top())
 			}
+			meet(x.id, kids)
+			seen = append(seen, x)
+			todo = append(todo, kids...)
 			continue
 		case Object:
 			if !x.IsResolved() {
@@ -1029,6 +1091,30 @@ func HasPath(v Val, path []string) bool {
 	return true
 }
 
+// Finish marks a resolved tree as finished, as if its resolve had made it: the
+// source of a ResolveWith, which is made from public values.
+func Finish(v Val) {
+	todo := []Val{v}
+	for len(todo) > 0 {
+		x := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		switch o := x.(type) {
+		case *Obj:
+			if !o.final {
+				o.final = true
+				for _, k := range o.fields.Keys {
+					todo = append(todo, o.fields.M[k].Stack.E()...)
+				}
+			}
+		case *Lst:
+			if !o.final {
+				o.final = true
+				todo = append(todo, o.Items...)
+			}
+		}
+	}
+}
+
 // Freeze marks every object of a finished tree frozen (§10.2). A frozen
 // object's subtree is frozen already, so the walk stops there.
 func Freeze(v Val) {
@@ -1047,6 +1133,10 @@ func Freeze(v Val) {
 				todo = append(todo, o.fields.M[k].Stack.E()...)
 			}
 		case *Lst:
+			if o.frz {
+				continue
+			}
+			o.frz = true
 			todo = append(todo, o.Items...)
 		case *Concat:
 			todo = append(todo, o.Pieces...)

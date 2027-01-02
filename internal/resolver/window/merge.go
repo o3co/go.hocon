@@ -28,6 +28,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"unicode"
 )
 
@@ -41,12 +42,13 @@ func isPending(v Val) bool {
 
 // fallback is §2.1 fallback(top, existing): the first rule that matches.
 //
-// synth is true while resolving: an object merge is then an Overlay (§10.2)
-// whose merged keys are synthesized slots (§3.5). receiverFirst is the key
+// lim is the resolve's limits, nil outside one (at parse time, in
+// withFallback). While resolving, an object merge is an Overlay (§10.2) whose
+// merged keys are synthesized slots (§3.5). receiverFirst is the key
 // order of withFallback (§8.3): the top's keys first at every level merged by
 // the call. Otherwise the order is the parse-time document order (the
 // existing keys first). existing nil is "nothing".
-func fallback(top, existing []Val, synth, receiverFirst bool) []Val {
+func fallback(top, existing []Val, lim *limits, receiverFirst bool) []Val {
 	if existing == nil { // F1
 		return top
 	}
@@ -64,8 +66,8 @@ func fallback(top, existing []Val, synth, receiverFirst bool) []Val {
 	to, tObj := t.(Object)
 	eo, eObj := e.(Object)
 	if tObj && eObj { // F5
-		if synth {
-			return []Val{newOverlay([]Object{to, eo}, nil)}
+		if lim != nil {
+			return []Val{newOverlay([]Object{to, eo}, nil, lim)}
 		}
 		return []Val{mergeObj(to, eo, receiverFirst)}
 	}
@@ -88,7 +90,7 @@ func concatVals(a, b []Val) []Val {
 func flagged(t Object) Object {
 	if ov, ok := t.(*Overlay); ok {
 		f := true
-		cp := newOverlay(ov.layerSlice(), &f)
+		cp := newOverlay(ov.layerSlice(), &f, ov.lim)
 		cp.chain = ov.chain // the same fields, the per-join merges (F6)
 		return cp
 	}
@@ -96,15 +98,18 @@ func flagged(t Object) Object {
 }
 
 // foldInto is fallback(st, nxt) for a private slice st (§10.2): F3 / F4
-// extend it in place.
-func foldInto(st, nxt []Val) []Val {
+// extend it in place, or leave it when that would take it past lim (§10.4).
+func foldInto(st, nxt []Val, lim *limits) []Val {
 	if StackIgnoresFallbacks(st) {
 		return st
 	}
 	if len(st) > 1 || len(nxt) > 1 || isPending(nxt[0]) || isPending(st[0]) {
+		if !lim.room(len(st), len(nxt)) {
+			return st
+		}
 		return append(st, nxt...)
 	}
-	return append([]Val(nil), fallback(st, nxt, true, false)...)
+	return append([]Val(nil), fallback(st, nxt, lim, false)...)
 }
 
 // foldEntries is the left fold m := [e0]; m := fallback(m, [e]) over entries
@@ -113,7 +118,7 @@ func foldInto(st, nxt []Val) []Val {
 // entries up to the first that ignores fallbacks, as a part of the same slice:
 // the look-backs of `a += 1` written n times share one stack's entries instead
 // of holding n²/2.
-func foldEntries(entries []Val) []Val {
+func foldEntries(entries []Val, lim *limits) []Val {
 	if isPending(entries[0]) {
 		n := 1
 		for n < len(entries) && !StackIgnoresFallbacks(entries[:n]) {
@@ -129,7 +134,7 @@ func foldEntries(entries []Val) []Val {
 		if len(m) > 1 || isPending(m[0]) { // F3 / F4
 			m = append(m, v)
 		} else {
-			m = append([]Val(nil), fallback(m, []Val{v}, true, false)...)
+			m = append([]Val(nil), fallback(m, []Val{v}, lim, false)...)
 		}
 	}
 	return m
@@ -157,7 +162,7 @@ func mergeObj(t, e Object, receiverFirst bool) *Obj {
 		if receiverFirst {
 			ts, es = s, other
 		}
-		st := fallback(ts.Stack.E(), es.Stack.E(), false, receiverFirst)
+		st := fallback(ts.Stack.E(), es.Stack.E(), nil, receiverFirst)
 		if sameSlice(st, ts.Stack.E()) {
 			out.Set(k, ts)
 		} else {
@@ -205,18 +210,22 @@ type Overlay struct {
 	fields *FieldMap
 	c      objCache
 	lazy   int
+	final  bool    // every layer is finished
+	lim    *limits // the resolve's, which bounds what a field folds to (§10.4)
 }
 
-func newOverlay(layers []Object, flag *bool) *Overlay {
+func newOverlay(layers []Object, flag *bool, lim *limits) *Overlay {
 	o := &Overlay{id: nextID(), back: append([]Object(nil), layers...), setFlag: flag,
-		cache: map[string]*Slot{}}
+		cache: map[string]*Slot{}, final: true, lim: lim}
 	for _, l := range layers {
 		o.lazy = max(o.lazy, l.lazyDepth()+1)
+		o.final = o.final && l.finished()
 	}
 	return o
 }
 
 func (o *Overlay) lazyDepth() int { return o.lazy }
+func (o *Overlay) finished() bool { return o.final }
 
 func (o *Overlay) ID() uint64   { return o.id }
 func (o *Overlay) frozen() bool { return true }
@@ -270,15 +279,19 @@ func (o *Overlay) Flag() bool {
 // overlay still owns it (§3.2 W5: one overlay per walk).
 func (o *Overlay) appendLayer(l Object) {
 	o.back = append(o.back, l)
-	o.lazy = max(o.lazy, l.lazyDepth()+1)
-	o.changed()
+	o.added(l)
 }
 
 // pushTop adds a top layer. Only while the concatenation that made this
 // overlay still owns it (consolidate).
 func (o *Overlay) pushTop(l Object) {
 	o.front = append(o.front, l)
+	o.added(l)
+}
+
+func (o *Overlay) added(l Object) {
 	o.lazy = max(o.lazy, l.lazyDepth()+1)
+	o.final = o.final && l.finished()
 	o.changed()
 }
 
@@ -307,9 +320,9 @@ func (o *Overlay) GetField(k string) *Slot {
 				break
 			}
 		}
-		got = chainFold(k, found)
+		got = chainFold(k, found, o.lim)
 	} else {
-		var fl fold
+		fl := fold{lim: o.lim}
 		for l := range o.layers {
 			f := l.GetField(k)
 			if f == nil {
@@ -328,7 +341,7 @@ func (o *Overlay) GetField(k string) *Slot {
 // chainFold is a concatenation's overlay's fold of k from its slots, top
 // first, down to the first whose stack ignores fallbacks: the joins bottom
 // up, item 9's skip judged against the joining object's entries only.
-func chainFold(k string, found []*Slot) *Slot {
+func chainFold(k string, found []*Slot, lim *limits) *Slot {
 	var got *Slot
 	for i := len(found) - 1; i >= 0; i-- {
 		f := found[i]
@@ -338,23 +351,22 @@ func chainFold(k string, found []*Slot) *Slot {
 		}
 		fs := f.Stack.E()
 		if !hasUnresolved(fs) {
-			mine := map[uint64]Val{}
-			for _, x := range fs {
-				mine[x.ID()] = x
-			}
-			all := true
-			for _, x := range got.Stack.E() {
-				if mine[x.ID()] != x || !IsInert(x) {
-					all = false
-					break
-				}
-			}
-			if all {
+			var mine entrySet
+			mine.add(fs)
+			if foldedAlready(got.Stack.E(), &mine) {
 				got = f // §10.2 item 9: an inert value folded under itself
 				continue
 			}
 		}
-		got = NewSlot(k, NewStack(foldInto(append([]Val(nil), fs...), got.Stack.E())...), f.Path, true, nil)
+		below := got.Stack.E()
+		if !lim.room(len(fs), len(below)) { // before fs is copied
+			break
+		}
+		st := append(make([]Val, 0, len(fs)+len(below)), fs...)
+		got = NewSlot(k, NewStack(foldInto(st, below, lim)...), f.Path, true, nil)
+	}
+	if got != nil && got != found[0] {
+		lim.mergedField(got.Stack.Len())
 	}
 	return got
 }
@@ -376,9 +388,10 @@ type fold struct {
 	st    []Val
 	// §10.2 item 9: every entry folded so far, by identity, and whether a
 	// value kept unresolved was met.
-	seen  map[uint64]Val
+	seen  entrySet
 	kept  bool
 	owned bool
+	lim   *limits
 }
 
 // add folds f (the next layer's slot) below what is folded so far. True
@@ -388,23 +401,23 @@ func (x *fold) add(f *Slot) bool {
 	fs := f.Stack.E()
 	if x.first == nil {
 		x.first, x.st = f, fs
-	} else if !x.kept && foldedAlready(fs, x.seen) {
+	} else if !x.kept && foldedAlready(fs, &x.seen) {
 		// §10.2 item 9: a layer whose stack holds only inert entries already
 		// in the fold adds nothing.
 		return false
 	} else {
+		if !x.lim.room(len(x.st), len(fs)) { // before the first layer's stack is copied
+			return true
+		}
 		if !x.owned {
 			x.st, x.owned = append([]Val(nil), x.st...), true
 		}
-		x.st = foldInto(x.st, fs)
-	}
-	if x.seen == nil {
-		x.seen = map[uint64]Val{}
-	}
-	for _, e := range fs {
-		x.seen[e.ID()] = e
+		x.st = foldInto(x.st, fs, x.lim)
 	}
 	x.kept = x.kept || hasUnresolved(fs)
+	if !x.kept { // seen is not asked any more
+		x.seen.add(fs)
+	}
 	return StackIgnoresFallbacks(x.st)
 }
 
@@ -415,18 +428,49 @@ func (x *fold) result(k string) *Slot {
 	if !x.owned {
 		return x.first
 	}
+	x.lim.mergedField(len(x.st))
 	return NewSlot(k, NewStack(x.st...), x.first.Path, true, nil)
 }
 
 // foldedAlready: every entry of st is inert and already in the fold, the same
 // instance (§10.2 item 9).
-func foldedAlready(st []Val, seen map[uint64]Val) bool {
+func foldedAlready(st []Val, seen *entrySet) bool {
 	for _, x := range st {
-		if seen[x.ID()] != x || !IsInert(x) {
+		if !seen.has(x) || !IsInert(x) {
 			return false
 		}
 	}
 	return true
+}
+
+// entrySet holds the entries folded so far, by identity: mostly one or two, so
+// a map is made only for more.
+type entrySet struct {
+	few  []Val
+	many map[uint64]Val
+}
+
+func (e *entrySet) add(vs []Val) {
+	if e.many == nil && len(e.few)+len(vs) <= 8 {
+		e.few = append(e.few, vs...)
+		return
+	}
+	if e.many == nil {
+		e.many = make(map[uint64]Val, len(e.few)+len(vs))
+		for _, v := range e.few {
+			e.many[v.ID()] = v
+		}
+	}
+	for _, v := range vs {
+		e.many[v.ID()] = v
+	}
+}
+
+func (e *entrySet) has(v Val) bool {
+	if e.many != nil {
+		return e.many[v.ID()] == v
+	}
+	return slices.Contains(e.few, v)
 }
 
 // FieldKeys is bottom layer first, so existing keys keep their position (F5).
@@ -457,13 +501,7 @@ func (o *Overlay) FieldKeys() []string {
 	}
 	var walk func(Object)
 	walk = func(l Object) {
-		for {
-			s, ok := l.(*Substituted)
-			if !ok {
-				break
-			}
-			l = s.Base
-		}
+		l = inner(l)
 		if done[l.ID()] {
 			return
 		}
@@ -660,7 +698,7 @@ func write(obj *Obj, k string, top []Val, path Path) {
 	}
 	if _, isLazyObj := e.(Object); tObj && isLazyObj {
 		// F5 with an existing lazy object: never the parser's, merged as a copy.
-		ex.Stack = NewStack(fallback(top, st.E(), false, false)...)
+		ex.Stack = NewStack(fallback(top, st.E(), nil, false)...)
 		return
 	}
 	if tObj && to.IsResolved() { // F6
@@ -779,7 +817,9 @@ func numericObjToList(o Object, built bool) *Lst {
 	for i, e := range eligible {
 		items[i] = e.v
 	}
-	return NewLst(items, built)
+	l := NewLst(items, built)
+	l.final = built && allFinished(items)
+	return l
 }
 
 // kindName is a value's type in a join error, as go.hocon names it.
@@ -823,13 +863,14 @@ func sameKindError(l, r Val, line, col int) *JoinError {
 
 // join is §1.3: join the last built piece with right, in place.
 //
-// atParse is true for the parse-time consolidation of §1.4. A side that is
+// lim is nil for the parse-time consolidation of §1.4. A side that is
 // still a substitution is then left as a separate piece, and the
 // concatenation joins it once resolved; when resolving, a value kept
 // unresolved (§8.2) is. An object or a list that merely holds one is joined
 // as any other (rule 0 first), so an object without an index key next to
 // a list is a type error under allowUnresolved too (dr49).
-func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) {
+func join(builder []Val, right Val, lim *limits, line, col int) ([]Val, error) {
+	atParse := lim == nil
 	left := builder[len(builder)-1]
 	if isPending(left) || isPending(right) {
 		return append(builder, right), nil // not joinable yet: kept as its own piece
@@ -846,6 +887,9 @@ func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) 
 		conv := numericObjToList(lo, !atParse)
 		if conv == nil {
 			return nil, sameKindError(left, right, line, col)
+		}
+		if !atParse {
+			conv.grown = &grownItems{items: conv.Items} // only this join has it: extended, not copied
 		}
 		left, ll, lLst, lObj = conv, conv, true, false
 	} else if lLst && rObj {
@@ -871,73 +915,104 @@ func join(builder []Val, right Val, atParse bool, line, col int) ([]Val, error) 
 		return append(builder, conv), nil
 	}
 	if lObj && rObj { // rule 1: the right piece on top
-		st := fallback([]Val{right}, []Val{left}, !atParse, false)
+		st := fallback([]Val{right}, []Val{left}, lim, false)
 		builder[len(builder)-1] = st[0]
 		return builder, nil
 	}
 	if lLst && rLst { // rule 2
-		if atParse {
-			builder[len(builder)-1] = NewLst(concatVals(ll.Items, rl.Items), false)
-		} else {
-			builder[len(builder)-1] = joinLists(ll, rl)
-		}
+		builder[len(builder)-1] = joinLists(ll, rl, !atParse)
 		return builder, nil
 	}
 	// Rule 3: only unquoted whitespace after a list or an object is dropped.
 	if (lLst || lObj) && isWhitespaceString(right) {
 		return builder, nil
 	}
-	// Rule 4: both are rendered to strings and joined.
-	ls, lOK := left.(*Scalar)
-	rs, rOK := right.(*Scalar)
-	if !lOK || !rOK {
-		return nil, stringConcatError(left, right, line, col)
-	}
-	builder[len(builder)-1] = NewScalar(ls.Raw+rs.Raw, ScalarString, true)
-	return builder, nil
+	// Rule 4: a list or an object does not join with a text. Two texts do not
+	// get here: consolidate joins them (joinedText).
+	return nil, stringConcatError(left, right, line, col)
 }
 
 // consolidate is §1.3 / §1.4: join pieces left to right (nested
 // concatenations are flattened first). One value remains unless a piece is
-// still unresolved.
-func consolidate(pieces []Val, atParse bool, line, col int) ([]Val, error) {
+// still unresolved. lim is the resolve's limits, nil at parse time.
+func consolidate(pieces []Val, lim *limits, line, col int) ([]Val, error) {
 	var out []Val
 	var own *Overlay // an overlay this call made (resolve time)
-	for _, p := range pieces {
-		flat := []Val{p}
-		if c, ok := p.(*Concat); ok {
-			flat = c.Pieces
+	pieces = flattened(pieces)
+	for i := 0; i < len(pieces); i++ {
+		q := pieces[i]
+		if len(out) == 0 || isPending(out[len(out)-1]) {
+			// Rule 4 for a whole run of scalars: one new text, not one per piece.
+			n := 0
+			q, n = joinedText(pieces[i:])
+			i += n - 1
+			out = append(out, q)
+			continue
 		}
-		for _, q := range flat {
-			if len(out) == 0 {
-				out = append(out, q)
-				continue
-			}
-			if qo, ok := q.(Object); ok && own != nil && out[len(out)-1] == Val(own) && !qo.Flag() {
-				// Rule 1 again on an overlay this call built: put the right
-				// piece on top of the same overlay instead of nesting one
-				// overlay per piece (§10.2).
-				own.pushTop(qo)
-				continue
-			}
-			left := out[len(out)-1]
-			var err error
-			out, err = join(out, q, atParse, line, col)
-			if err != nil {
-				return nil, err
-			}
-			made := out[len(out)-1]
-			if made != left { // unchanged (whitespace dropped): still ours
-				fresh := made != q
-				own = nil
-				if ov, ok := made.(*Overlay); ok && !atParse && fresh {
-					own = ov
-					own.chain = true
-				}
+		if qo, ok := q.(Object); ok && own != nil && out[len(out)-1] == Val(own) && !qo.Flag() {
+			// Rule 1 again on an overlay this call built: put the right
+			// piece on top of the same overlay instead of nesting one
+			// overlay per piece (§10.2).
+			own.pushTop(qo)
+			continue
+		}
+		left := out[len(out)-1]
+		var err error
+		out, err = join(out, q, lim, line, col)
+		if err != nil {
+			return nil, err
+		}
+		made := out[len(out)-1]
+		if made != left { // unchanged (whitespace dropped): still ours
+			fresh := made != q
+			own = nil
+			if ov, ok := made.(*Overlay); ok && lim != nil && fresh {
+				own = ov
+				own.chain = true
 			}
 		}
 	}
 	return out, nil
+}
+
+// flattened is pieces with the pieces of each Concat in its place.
+func flattened(pieces []Val) []Val {
+	isConcat := func(p Val) bool { _, ok := p.(*Concat); return ok }
+	if !slices.ContainsFunc(pieces, isConcat) {
+		return pieces
+	}
+	var out []Val
+	for _, p := range pieces {
+		if c, ok := p.(*Concat); ok {
+			out = append(out, c.Pieces...)
+		} else {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// joinedText is the scalars that pieces starts with as one text, and how many
+// they are. With fewer than two it is the first piece as it is.
+func joinedText(pieces []Val) (Val, int) {
+	n, size := 0, 0
+	for _, p := range pieces {
+		s, ok := p.(*Scalar)
+		if !ok {
+			break
+		}
+		n++
+		size += len(s.Raw)
+	}
+	if n < 2 {
+		return pieces[0], 1
+	}
+	var text strings.Builder
+	text.Grow(size)
+	for _, p := range pieces[:n] {
+		text.WriteString(p.(*Scalar).Raw)
+	}
+	return NewScalar(text.String(), ScalarString, true), n
 }
 
 // joinObjects is consolidate at parse time for the concatenation at path when
@@ -968,7 +1043,7 @@ func joinObjects(pieces []Val, path Path) Object {
 // fallback's, by the §2.1 rules, with the receiver's keys first at every
 // merged level (§11 J4). The result is frozen.
 func WithFallback(receiver, fb Object) Object {
-	m := fallback([]Val{receiver}, []Val{fb}, false, true)
+	m := fallback([]Val{receiver}, []Val{fb}, nil, true)
 	out := m[0].(Object)
 	Freeze(out)
 	return out

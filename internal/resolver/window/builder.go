@@ -204,7 +204,7 @@ func (b *builder) concat(n *parser.ConcatNode, path Path, depth, level int) (Val
 	if len(pieces) == 1 {
 		return pieces[0], nil
 	}
-	joined, err := consolidate(pieces, true, n.Line(), n.Col())
+	joined, err := consolidate(pieces, nil, n.Line(), n.Col())
 	if err != nil {
 		je := err.(*JoinError)
 		return nil, &Error{Kind: KindType, Message: je.Message, Path: pathText(path), Line: je.Line, Col: je.Col}

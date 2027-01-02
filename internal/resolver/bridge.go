@@ -48,7 +48,8 @@ const (
 	// KindNotResolved is a lookup that met a value kept unresolved under
 	// AllowUnresolved (resolution-model §8.2).
 	KindNotResolved
-	// KindLimit is a limit after a cycle break (resolution-model §10.3).
+	// KindLimit is a limit after a cycle break, or on the size of a value
+	// (resolution-model §10.3, §10.4).
 	KindLimit
 )
 
@@ -141,9 +142,15 @@ func BuildTree(root *parser.ObjectNode, opts Options) (*Tree, error) {
 // ResolveTree is phase 2: the resolved document. Under AllowUnresolved the
 // result may hold Kept values.
 func ResolveTree(t *Tree, opts Options) (*Result, error) {
+	return resolveWritten(t, nil, opts)
+}
+
+// resolveWritten is ResolveTree with what the caller wrote, when that is not t.
+func resolveWritten(t *Tree, written []window.Object, opts Options) (*Result, error) {
 	out, err := window.Resolve(t.root, window.Options{
 		LookupEnv:       lookupEnv(opts.UseSystemEnvironment),
 		AllowUnresolved: opts.AllowUnresolved,
+		Written:         written,
 	})
 	if err != nil {
 		return nil, translate(err, "")
@@ -165,10 +172,11 @@ func ResolveTreeWith(receiver *Tree, source *ObjectVal, opts Options) (res *Resu
 	}
 	src := treeFromObject(source, nil, true)
 	window.Freeze(src)
+	window.Finish(src)
 	replaced := func(mode window.ReplaceMode) *Tree {
 		return &Tree{root: window.Replace(receiver.root, src, lookupEnv(opts.UseSystemEnvironment), mode)}
 	}
-	res, err = ResolveTree(replaced(window.ForResolving), opts)
+	res, err = resolveWritten(replaced(window.ForResolving), []window.Object{receiver.root, src}, opts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -349,6 +357,9 @@ type converter struct {
 // with every flag cleared at every level (window.Substituted), converted
 // once per base.
 func (c *converter) val(v window.Val, clear bool) Val {
+	if l, ok := v.(*window.Lst); ok {
+		v = l.Source()
+	}
 	memo := &c.memo
 	if clear {
 		memo = &c.cleared
@@ -382,7 +393,10 @@ func (c *converter) convert(v window.Val, clear bool) Val {
 		return &ArrayVal{Elements: els}
 	case window.Object:
 		if sub, ok := t.(*window.Substituted); ok && window.IsResolved(sub) {
-			return c.val(sub.Base, true)
+			return c.val(sub.Inner, true)
+		}
+		if cp, ok := t.(*window.Copied); ok {
+			return c.val(cp.Inner, clear || cp.Clear)
 		}
 		out := newObjectVal()
 		out.flag = t.Flag() && !clear

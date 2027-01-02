@@ -28,7 +28,8 @@ const (
 	// KindDepth is the depth guard (guard.go): nesting the resolver will not
 	// follow. Not a §10.3 limit.
 	KindDepth
-	// KindLimit is a §10.3 limit after a cycle break (limits.go).
+	// KindLimit is a limit after a cycle break (§10.3) or on the size of a
+	// value (§10.4) (limits.go).
 	KindLimit
 )
 

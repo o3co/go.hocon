@@ -47,16 +47,20 @@ const (
 // defines is left out, as §1.3 and §3 leave out what is missing. The result
 // is frozen.
 func Replace(document, source Object, lookupEnv func(string) (string, bool), mode ReplaceMode) Object {
-	r := &replacer{source: source, lookupEnv: lookupEnv, mode: mode}
+	r := &replacer{
+		source: source, env: newEnvironment(lookupEnv), mode: mode,
+		limits: limits{document: document, written: []Object{document, source}},
+	}
 	out := r.object(document, nil, earlier{})
 	Freeze(out)
 	return out
 }
 
 type replacer struct {
-	source    Object
-	lookupEnv func(string) (string, bool)
-	mode      ReplaceMode
+	source Object
+	env    *environment
+	mode   ReplaceMode
+	limits limits
 }
 
 // earlier is what is assigned to a field before the assignment the walk is
@@ -141,7 +145,7 @@ func (r *replacer) value(v Val, path Path, before earlier) Val {
 			return nil
 		}
 		if r.mode == ForKeeping {
-			if joined := joinedNow(pieces, x, path); joined != nil {
+			if joined := r.joinedNow(pieces, x, path); joined != nil {
 				return joined
 			}
 		}
@@ -173,7 +177,7 @@ func (r *replacer) subst(s *Subst) Val {
 		v = r.find(s.Path[s.PrefixLen:])
 	}
 	if v == nil {
-		v = fromEnv(r.lookupEnv, s)
+		v = r.env.value(s)
 	}
 	if v != nil || s.Optional {
 		return v
@@ -204,8 +208,10 @@ func (r *replacer) find(path Path) Val {
 
 // joinedNow is the value pieces join to (§1.4), or nil: a piece is still a
 // substitution, or the pieces do not join, an error for the resolver to raise
-// if it gets there.
-func joinedNow(pieces []Val, c *Concat, path Path) Val {
+// if it gets there. Nor are they joined to more than a result may weigh
+// (§10.4): the resolve that came first did not fail, so a later assignment
+// hides them.
+func (r *replacer) joinedNow(pieces []Val, c *Concat, path Path) Val {
 	for _, p := range pieces {
 		if _, ok := p.(*Subst); ok {
 			return nil
@@ -214,7 +220,10 @@ func joinedNow(pieces []Val, c *Concat, path Path) Val {
 	if o := joinObjects(pieces, path); o != nil {
 		return o
 	}
-	joined, err := consolidate(pieces, true, c.Line, c.Col)
+	if !r.limits.fitsResult(pieces) {
+		return nil
+	}
+	joined, err := consolidate(pieces, nil, c.Line, c.Col)
 	if err != nil || len(joined) != 1 {
 		return nil
 	}

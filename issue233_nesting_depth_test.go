@@ -348,25 +348,27 @@ func TestIssue233_SubstitutionChainsAreHeldToTheLimit(t *testing.T) {
 	t.Parallel()
 	inObject := func(ref string) string { return "{ v = " + ref + " }" }
 	inArray := func(ref string) string { return "[" + ref + "]" }
-	// c0 holds one container and each hop adds one, so c_4999 sits at
+	// c0 is 4,500 containers deep and each hop adds one, so c_500 sits at
 	// exactly the limit. Lazy order resolves c_n first, through every hop;
-	// forward order reuses each cached c_(i-1).
-	const hops = maxNestingDepth - 1
+	// forward order reuses each cached c_(i-1). (Every field holds its own
+	// copy, so 5,000 hops from a small c0 pass the limit on the size of a
+	// value, resolution-model §10.4, first.)
+	const hops = 500
+	const leafDepth = maxNestingDepth - hops
 	for _, tc := range []struct {
-		name    string
-		leaf    string
-		wrap    func(string) string
-		atLimit int
+		name string
+		leaf string
+		wrap func(string) string
 	}{
-		{"objects", "{ v = 1 }", inObject, hops},
-		{"arrays", "[1]", inArray, hops},
+		{"objects", strings.Repeat("{ v = ", leafDepth) + "1" + strings.Repeat(" }", leafDepth), inObject},
+		{"arrays", strings.Repeat("[", leafDepth) + "1" + strings.Repeat("]", leafDepth), inArray},
 	} {
 		for _, lazy := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/lazy=%v", tc.name, lazy), func(t *testing.T) {
-				if _, err := hocon.ParseString(substChain(tc.atLimit, strings.TrimSpace(tc.leaf), tc.wrap, lazy)); err != nil {
-					t.Fatalf("c_%d at depth %d must load: %v", tc.atLimit, maxNestingDepth, err)
+				if _, err := hocon.ParseString(substChain(hops, tc.leaf, tc.wrap, lazy)); err != nil {
+					t.Fatalf("c_%d at depth %d must load: %v", hops, maxNestingDepth, err)
 				}
-				cfg, err := hocon.ParseString(substChain(tc.atLimit+1, strings.TrimSpace(tc.leaf), tc.wrap, lazy))
+				cfg, err := hocon.ParseString(substChain(hops+1, tc.leaf, tc.wrap, lazy))
 				_ = wantNestingResolveError(t, cfg, err)
 			})
 		}

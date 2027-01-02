@@ -46,7 +46,7 @@ func TestFallbackRules(t *testing.T) {
 		{"F7 subst over scalar", []Val{s}, []Val{one}, "subst,scalar"},
 	}
 	for _, tc := range cases {
-		got := fallback(tc.top, tc.existing, false, false)
+		got := fallback(tc.top, tc.existing, nil, false)
 		if tc.want == "top" {
 			if !sameSlice(got, tc.top) {
 				t.Errorf("%s: want top unchanged, got %v", tc.name, got)
@@ -74,7 +74,7 @@ func TestFallbackRules(t *testing.T) {
 	}
 	// F5 at parse time keeps e's keys first, then t's, and a key in one
 	// keeps its slot.
-	m := fallback([]Val{o1}, []Val{o2}, false, false)[0].(Object)
+	m := fallback([]Val{o1}, []Val{o2}, nil, false)[0].(Object)
 	if got := strings.Join(m.FieldKeys(), ","); got != "b,a" {
 		t.Errorf("F5 key order = %s, want b,a", got)
 	}
@@ -82,7 +82,7 @@ func TestFallbackRules(t *testing.T) {
 		t.Error("F5: a key in one object keeps its slot")
 	}
 	// While resolving, F5 is a lazy overlay.
-	if _, ok := fallback([]Val{o1}, []Val{o2}, true, false)[0].(*Overlay); !ok {
+	if _, ok := fallback([]Val{o1}, []Val{o2}, &limits{document: o1}, false)[0].(*Overlay); !ok {
 		t.Error("F5 while resolving is an overlay")
 	}
 }
@@ -93,7 +93,7 @@ func TestJoin(t *testing.T) {
 	ws := NewScalar(" \t", ScalarString, false)
 	quotedWS := NewScalar(" ", ScalarString, true)
 	j := func(pieces ...Val) (Val, error) {
-		out, err := consolidate(pieces, false, 1, 1)
+		out, err := consolidate(pieces, &limits{document: NewObj(nil, false, true)}, 1, 1)
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +140,7 @@ func TestRestViewsMemo(t *testing.T) {
 		t.Error("equal suffixes share an id")
 	}
 	s := NewSlot("a", NewStack(num("1"), num("2")), Path{"a"}, false, nil)
-	subs := newSubstitutes(foldEntries)
+	subs := newSubstitutes(nil)
 	below := subs.get(s.Stack, 1)
 	if subs.get(s.Stack, 1) != below {
 		t.Error("one substitute per (stack, index)")
@@ -230,6 +230,16 @@ func TestGuard(t *testing.T) {
 	if h := g.height(obj("x", v)); h != 4 {
 		t.Fatalf("height %d, want 4", h)
 	}
+	// A patch is no level of its own: its base is one, and its field is below.
+	base := obj("x", v) // height 4
+	for _, tc := range []struct {
+		field *Slot
+		want  int
+	}{{nil, 4}, {obj("z", one()).GetField("z"), 4}, {obj("z", obj("y", v)).GetField("z"), 5}} {
+		if h := g.height(NewPatch(base, "z", tc.field)); h != tc.want {
+			t.Fatalf("height %d of a patch, want %d", h, tc.want)
+		}
+	}
 	g.depth = stackBound - 3
 	if err := g.splice(v); err != nil {
 		t.Fatalf("a splice that reaches the bound: %v", err)
@@ -239,7 +249,7 @@ func TestGuard(t *testing.T) {
 		t.Fatalf("a splice past the bound, at the innermost slot: %v", err)
 	}
 	// A patch of a patch of an overlay: an accessor reads through three.
-	var o Object = NewPatch(NewPatch(newOverlay([]Object{obj("a", one())}, nil), "b", nil), "c", nil)
+	var o Object = NewPatch(NewPatch(newOverlay([]Object{obj("a", one())}, nil, nil), "b", nil), "c", nil)
 	if d := o.lazyDepth(); d != 3 {
 		t.Fatalf("lazy depth %d, want 3", d)
 	}
@@ -339,7 +349,7 @@ func TestSubstituted(t *testing.T) {
 	if len(w.Fields().Keys) != 2 || w.NKeys() != 2 || hasAny(w.Carrying()) || w.IsResolved() {
 		t.Error("the wrapper has its base's keys")
 	}
-	ov := newOverlay([]Object{obj("a", num("1"))}, nil)
+	ov := newOverlay([]Object{obj("a", num("1"))}, nil, nil)
 	ov.appendLayer(obj("a", num("2"), "b", num("3")))
 	if got := strings.Join(ov.FieldKeys(), ","); got != "a,b" || ov.GetField("a").Stack.Top().(*Scalar).Raw != "1" {
 		t.Errorf("overlay: %s", got)
